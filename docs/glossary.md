@@ -32,7 +32,7 @@ Data Loss Prevention — systems that detect and prevent leakage of sensitive in
 ## 2. AI-specific threats
 
 **Prompt Injection — direct vs. indirect**
-Direct: the agent's original instruction is itself malicious. Indirect: the agent reads a document/email/page containing a hidden instruction that tries to "rewrite" its goal mid-task. The distinction is critical for you — direct is caught at Pre-Flight, indirect is only caught at the Chokepoint.
+Direct: the agent's original instruction is itself malicious. Indirect: the agent reads a document/email/page containing a hidden instruction that tries to "rewrite" its goal mid-task. The distinction matters for AFE: direct injection is screened at Pre-Flight, when the agent is created. Indirect injection is handled during the run: the harness's heuristic scan of tool results can taint the run, and the Chokepoint decides the agent's next calls.
 
 **Agentic AI / Tool Use**
 An "agent" = an LLM given the ability to act in the world through tools (reading files, sending emails), not just answer with text. Tool Use / Function Calling is the technical mechanism that lets the LLM "request" a tool invocation, letting your program intercept the request before it executes.
@@ -162,4 +162,4 @@ An AI/ML model (e.g. an embedding model) that runs on your own hardware, not as 
 A security principle: the party being controlled/overseen shouldn't also be the one who sets the rules that oversee it. In AFE: the agent can't touch the config (the rule that governs it) — two completely separate authorities, with no overlap.
 
 **Out-of-band**
-An action carried out through a channel entirely separate from the regular automated process. In AFE: a policy change (classification/threshold files) is done manually by a human who edits and re-signs, not through an API call or code running at runtime.
+An action carried out through a channel entirely separate from the regular automated process. In AFE: a policy change (the classification, threshold and egress files) is done manually by a human who edits and re-signs, not through an API call or code running at runtime.
