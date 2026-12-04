@@ -57,6 +57,7 @@ def test_verify_baseline_round_trip():
         ("dispatcher", "mallory@example.com"),
         ("commands", ["send_email"]),
         ("task_embedding", [9.9, 9.9, 9.9, 9.9, 9.9]),
+        ("allowed_destinations", ["attacker@evil.example"]),
     ],
 )
 def test_verify_baseline_fails_after_mutation(field, new_value):

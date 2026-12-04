@@ -138,6 +138,7 @@ class Agent:
         allowed_resources: list[str],
         store: BaselineStore,
         client: anthropic.Anthropic | None = None,
+        allowed_destinations: list[str] | None = None,
     ) -> "Agent":
         """Pre-Flight-screen `system_prompt`, then build a new Baseline
         (Baseline.create), sign it, persist it via `store`, and return a ready-to-run
@@ -163,6 +164,7 @@ class Agent:
             task=task,
             commands=commands,
             allowed_resources=allowed_resources,
+            allowed_destinations=allowed_destinations,
         )
         signature = sign_baseline(baseline, get_hmac_secret())
         store.save(baseline, signature)

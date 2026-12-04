@@ -40,3 +40,17 @@ def test_status_defaults_to_active():
     baseline = _make_baseline()
 
     assert baseline.status == "active"
+
+
+def test_allowed_destinations_defaults_to_empty():
+    baseline = _make_baseline()
+
+    assert baseline.allowed_destinations == []
+
+
+def test_round_trip_preserves_allowed_destinations():
+    original = _make_baseline(allowed_destinations=["manager@company.com"])
+
+    restored = Baseline.from_json(original.to_json())
+
+    assert restored.allowed_destinations == ["manager@company.com"]

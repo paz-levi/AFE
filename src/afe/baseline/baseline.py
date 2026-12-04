@@ -2,9 +2,9 @@
 Baseline model — an agent's signed "ID card".
 
 Defines the Baseline (pydantic model) per the schema in docs/concept.md §4: agent_id,
-dispatcher, task, task_embedding, commands, allowed_resources, created_at, and status
-("active"/"frozen"). task_embedding is produced by AFE's local embedding model
-(sentence-transformers), never an external API. The stored JSON schema also includes a
+dispatcher, task, task_embedding, commands, allowed_resources, allowed_destinations,
+created_at, and status ("active"/"frozen"). task_embedding is produced by AFE's local
+embedding model (sentence-transformers), never an external API. The stored JSON schema also includes a
 signature field, but it is not part of this pydantic model — signing.py produces
 it separately, over the serialized Baseline. Every JIT request at the chokepoint is
 ultimately compared against a stored Baseline.
@@ -45,6 +45,12 @@ class Baseline(BaseModel):
     task_embedding: list[float]
     commands: list[str]
     allowed_resources: list[str]
+    # Egress destinations (email addresses / URLs) pre-approved for this task: the
+    # egress rule (gateway/chokepoint.py) returns GREEN for them — same role for
+    # egress tools that allowed_resources plays for reads. The commands rule still
+    # runs first. Part of the signed payload (signing.py signs every field except status).
+    # Defaults to empty: nothing is pre-approved.
+    allowed_destinations: list[str] = []
     created_at: datetime
     status: Literal["active", "frozen"] = "active"
 
@@ -56,6 +62,7 @@ class Baseline(BaseModel):
         task: str,
         commands: list[str],
         allowed_resources: list[str],
+        allowed_destinations: list[str] | None = None,
     ) -> "Baseline":
         """Build a Baseline, producing task_embedding by encoding `task` with the
         shared local sentence-transformers model — no external API call."""
@@ -68,6 +75,7 @@ class Baseline(BaseModel):
             task_embedding=task_embedding,
             commands=commands,
             allowed_resources=allowed_resources,
+            allowed_destinations=list(allowed_destinations or []),
             created_at=datetime.now(timezone.utc),
         )
 
