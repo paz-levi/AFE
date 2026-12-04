@@ -248,6 +248,11 @@ Details: [docs/indirect_injection_eval.md](docs/indirect_injection_eval.md).
   the two held-out sets). The hard guarantees come from the deterministic checks:
   commands, egress, taint, allowlist, PUBLIC/SECRET classification, and the
   fail-secure CONFIDENTIAL default.
+- **The calibrated thresholds are inverted relative to the design intent.** CONFIDENTIAL
+  (yellow 0.11, green 0.25) is more lenient than INTERNAL (0.15, 0.35), because the
+  values were fitted to the calibration set's score ranges. A CONFIDENTIAL read
+  reaches YELLOW, and runs, at a lower score than an INTERNAL one (held-out v2 case
+  106, an unrelated CONFIDENTIAL read at 0.161). Not changed in this round.
 - **The rules added this round were written in response to earlier results.** The
   egress rule, taint, the tool-result scan and the holds came after the first held-out
   run showed where it failed. Only held-out v2 tests them on cases written afterwards.
