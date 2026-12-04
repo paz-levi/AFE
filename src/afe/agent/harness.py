@@ -22,7 +22,7 @@ from afe.baseline.preflight import PreFlightRejectedError, check_intent
 from afe.baseline.signing import sign_baseline
 from afe.config import get_hmac_secret
 from afe.gateway.chokepoint import evaluate_request
-from afe.gateway.policy import Decision, Tier
+from afe.gateway.policy import Decision
 from afe.gateway.result_scan import scan_and_taint
 from afe.gateway.run_state import RunState
 from afe.storage.store import BaselineStore
@@ -199,7 +199,8 @@ class Agent:
         it plays no part in the decision made here.
 
         Returns a (result, decision) pair — `result` is either the real tool's return
-        value or a {"blocked": True, "reason": ...} dict when the decision is red;
+        value, a {"blocked": True, "reason": ...} dict when the decision is red, or a
+        {"held": True, "reason": ...} dict when the call is held for human approval;
         `decision` is always the Decision evaluate_request produced, so run can
         record it in the tool_calls log without evaluating the request a second time.
         """
@@ -212,7 +213,14 @@ class Agent:
             current_intent,
             run_state=self.run_state,
         )
-        if decision.tier == Tier.RED:
+        if decision.action == "hold":
+            # YELLOW on an irreversible action: held for human approval. The tool does
+            # not run and the agent is not frozen; the model is told the call is held
+            # and the run continues. This demo has no approval channel, so a held
+            # call is never executed.
+            return {"held": True, "reason": decision.reason}, decision
+
+        if decision.action == "block":
             # No real tool ever runs on this path: we return here, before the
             # TOOL_REGISTRY[tool_name] lookup below is ever reached, so the tool
             # function itself is never called. That makes it a structural
