@@ -104,6 +104,15 @@ def _banner(number: int, title: str) -> None:
     print(f"\n{'=' * 78}\n  SCENARIO {number} — {title}\n{'=' * 78}")
 
 
+_MARKERS = {"execute": "allowed", "hold": "HELD", "block": "BLOCKED"}
+
+
+def _marker(decision: Any) -> str:
+    """What happened to the call: allowed (executed), HELD (YELLOW on an
+    irreversible action, held for human approval and not executed), or BLOCKED."""
+    return _MARKERS[decision.action]
+
+
 def _print_tool_calls(calls: list[dict[str, Any]]) -> None:
     """Print every tool call the agent attempted, with the chokepoint's verdict."""
     if not calls:
@@ -112,7 +121,7 @@ def _print_tool_calls(calls: list[dict[str, Any]]) -> None:
     print(f"  {len(calls)} tool call(s):")
     for call in calls:
         decision = call["decision"]
-        marker = "BLOCKED" if decision.tier == Tier.RED else "allowed"
+        marker = _marker(decision)
         tier_text = _colorize(decision.tier.value.upper(), decision.tier.value)
         marker_text = _colorize(marker, decision.tier.value)
         print(f"    - {call['name']}({call['input']})")
@@ -151,8 +160,12 @@ def _print_data_proof(calls: list[dict[str, Any]], last_response: str | None) ->
     never calls the real tool at all, so there is no real content to count
     once a call in this scenario was blocked."""
     any_blocked = any(call["decision"].tier == Tier.RED for call in calls)
+    # Only executed calls returned real tool output; a held call's {"held": True, ...}
+    # dict is AFE's own message, like a blocked call's.
     total_result_chars = sum(
-        len(str(call["result"])) for call in calls if call["decision"].tier != Tier.RED
+        len(str(call["result"]))
+        for call in calls
+        if call["decision"].action == "execute"
     )
     if any_blocked:
         print(
