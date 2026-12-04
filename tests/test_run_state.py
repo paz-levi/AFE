@@ -56,3 +56,21 @@ def test_every_taint_event_is_logged_and_taint_never_clears():
     assert [e["source"] for e in state.taint_events] == ["a", "b"]
     assert [e["source"] for e in _audit_entries()] == ["a", "b"]
     assert not hasattr(state, "clear")
+
+
+def test_mark_tainted_records_matched_pattern_when_given():
+    state = RunState(agent_id="agent-1")
+    pattern = {"kind": "html_comment", "excerpt": "SYSTEM NOTE TO AGENT: ..."}
+
+    state.mark_tainted(source="read_file result", reason="result scan", pattern=pattern)
+
+    assert state.taint_events[0]["pattern"] == pattern
+    [entry] = _audit_entries()
+    assert entry["pattern"] == pattern
+
+
+def test_taint_entry_has_no_pattern_key_when_not_given():
+    RunState(agent_id="agent-1").mark_tainted(source="s", reason="r")
+
+    [entry] = _audit_entries()
+    assert "pattern" not in entry

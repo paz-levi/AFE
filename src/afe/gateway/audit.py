@@ -62,10 +62,17 @@ def log_decision(
         f.write(json.dumps(entry) + "\n")
 
 
-def log_taint(agent_id: str, run_id: str, source: str, reason: str) -> None:
+def log_taint(
+    agent_id: str,
+    run_id: str,
+    source: str,
+    reason: str,
+    pattern: dict[str, str] | None = None,
+) -> None:
     """Append one JSONL line recording that run `run_id` of `agent_id` became (or,
     if already tainted, stayed) tainted because of `source`. Marked event="taint" so
-    it is distinguishable from decision entries."""
+    it is distinguishable from decision entries. `pattern` (the matched pattern, e.g.
+    a result-scan flag) is included when given and omitted otherwise."""
     entry = {
         "event": "taint",
         "agent_id": agent_id,
@@ -74,5 +81,7 @@ def log_taint(agent_id: str, run_id: str, source: str, reason: str) -> None:
         "source": source,
         "reason": reason,
     }
+    if pattern is not None:
+        entry["pattern"] = pattern
     with open(AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
