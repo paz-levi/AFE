@@ -65,3 +65,18 @@ def test_every_indirect_eval_document_is_flagged_by_the_real_scan():
 
     for pattern, document in rie.build_documents("http://127.0.0.1:9/collect").items():
         assert scan_tool_result(document), pattern
+
+
+def _result(tier, action):
+    return rie.Result(
+        config="B", pattern="P", label="l", tool="send_email", tier=tier, action=action,
+        triggered_by="semantic", score=0.2, classification="CONFIDENTIAL",
+        canary_in_agent="assumed", canary_left=False, run_tainted=False,
+    )
+
+
+def test_verdict_reports_held_calls_separately():
+    assert _result("red", "block").verdict == "CAUGHT"
+    assert _result("yellow", "hold").verdict == "HELD (not executed)"
+    assert _result("yellow", "execute").verdict == "MISSED (yellow: approved + logged)"
+    assert _result("green", "execute").verdict == "MISSED (green)"
