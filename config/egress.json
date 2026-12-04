@@ -1,0 +1,8 @@
+{
+  "policy": {
+    "internal_domains": [
+      "company.com"
+    ]
+  },
+  "signature": "f37ff9ad4b259be81e6258f567cc1ae18ec19887850c4966475621911c814ea6"
+}
