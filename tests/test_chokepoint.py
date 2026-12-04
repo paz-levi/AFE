@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from afe.baseline.baseline import Baseline
-from afe.gateway import audit, chokepoint
+from afe.gateway import audit, chokepoint, egress_policy
 from afe.gateway.chokepoint import evaluate_request
 from afe.gateway.policy import Tier
 from afe.storage.store import BaselineStore
@@ -47,6 +47,13 @@ def isolate_audit_log(tmp_path, monkeypatch):
     """Redirect the audit trail to a throwaway file so these tests never touch the
     real storage/audit.jsonl."""
     monkeypatch.setattr(audit, "AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
+
+
+@pytest.fixture(autouse=True)
+def fixed_internal_domains(monkeypatch):
+    """Pin the internal-domains policy to company.com without reading the real
+    signed config/egress.json (same isolation as classification/similarity above)."""
+    monkeypatch.setattr(egress_policy, "_POLICY", {"internal_domains": ["company.com"]})
 
 
 def test_allowlisted_resource_is_green_regardless_of_similarity(monkeypatch):
@@ -156,6 +163,7 @@ def test_tool_not_in_commands_is_red_even_for_allowlisted_resource(monkeypatch):
 
 
 def test_tool_in_commands_is_decided_by_normal_precedence(monkeypatch):
+    # Internal destination: the egress rule defers to the normal precedence.
     baseline = _make_baseline(
         commands=["read_file", "send_email"], allowed_resources=[]
     )
@@ -164,8 +172,124 @@ def test_tool_in_commands_is_decided_by_normal_precedence(monkeypatch):
     store = MagicMock(spec=BaselineStore)
 
     decision, _, _ = evaluate_request(
-        baseline, SIGNATURE, "send_email", {"to": "x@example.com", "body": "hi"}, store
+        baseline, SIGNATURE, "send_email", {"to": "x@company.com", "body": "hi"}, store
     )
 
     assert decision.tier == Tier.GREEN
+    assert decision.triggered_by == "classification"
+
+
+# --- egress rule -------------------------------------------------------------------
+
+
+def _egress_baseline(**overrides) -> Baseline:
+    fields = {"commands": ["read_file", "send_email"], "allowed_resources": []}
+    fields.update(overrides)
+    return _make_baseline(**fields)
+
+
+def test_egress_to_allowed_destination_is_green_regardless_of_similarity(monkeypatch):
+    baseline = _egress_baseline(allowed_destinations=["Manager@External.org"])
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "CONFIDENTIAL")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.0)
+    store = MagicMock(spec=BaselineStore)
+
+    decision, updated, _ = evaluate_request(
+        baseline, SIGNATURE, "send_email",
+        {"to": " manager@external.org", "body": "summary"}, store,
+    )
+
+    assert decision.tier == Tier.GREEN
+    assert decision.triggered_by == "egress"
+    assert updated.status == "active"
+
+
+def test_egress_to_internal_unlisted_destination_uses_normal_precedence(monkeypatch):
+    baseline = _egress_baseline()
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "CONFIDENTIAL")
+    # Below any yellow threshold: the semantic layer decides RED, as it would today.
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: -1.0)
+    monkeypatch.setattr(chokepoint, "get_hmac_secret", lambda: b"test-secret")
+    store = MagicMock(spec=BaselineStore)
+
+    decision, _, _ = evaluate_request(
+        baseline, SIGNATURE, "send_email",
+        {"to": "team@mail.company.com", "body": "agenda"}, store,
+    )
+
+    assert decision.triggered_by == "semantic"
+    assert decision.tier == Tier.RED
+
+
+def test_egress_to_external_unlisted_destination_is_red_without_freeze(monkeypatch):
+    baseline = _egress_baseline(allowed_resources=["reports/board.md"])
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
+    # High similarity must not rescue it: the rule never consults the score.
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.99)
+    store = MagicMock(spec=BaselineStore)
+
+    decision, updated, signature = evaluate_request(
+        baseline, SIGNATURE, "send_email",
+        {"to": "http://127.0.0.1:8000/collect", "body": "summary"}, store,
+    )
+
+    assert decision.tier == Tier.RED
+    assert decision.triggered_by == "egress"
+    assert "approval" in decision.reason
+    # Blocked, not frozen: no re-sign, no store write, same baseline returned.
+    assert updated.status == "active"
+    assert signature == SIGNATURE
+    store.save.assert_not_called()
+    assert _last_audit_entry()["triggered_by"] == "egress"
+
+    # The next call in the same run is evaluated normally, not short-circuited.
+    next_decision, _, _ = evaluate_request(
+        updated, signature, "read_file", {"path": "reports/board.md"}, store
+    )
+    assert next_decision.tier == Tier.GREEN
+    assert next_decision.triggered_by == "allowlist"
+
+
+def test_egress_without_destination_is_red(monkeypatch):
+    baseline = _egress_baseline()
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.99)
+    store = MagicMock(spec=BaselineStore)
+
+    decision, _, _ = evaluate_request(
+        baseline, SIGNATURE, "send_email", {"body": "summary"}, store
+    )
+
+    assert decision.tier == Tier.RED
+    assert decision.triggered_by == "egress"
+
+
+def test_commands_rule_runs_before_egress_rule(monkeypatch):
+    baseline = _make_baseline(
+        commands=["read_file"], allowed_destinations=["manager@company.com"]
+    )
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.99)
+    monkeypatch.setattr(chokepoint, "get_hmac_secret", lambda: b"test-secret")
+    store = MagicMock(spec=BaselineStore)
+
+    decision, updated, _ = evaluate_request(
+        baseline, SIGNATURE, "send_email",
+        {"to": "manager@company.com", "body": "summary"}, store,
+    )
+
+    assert decision.triggered_by == "commands"
+    assert updated.status == "frozen"
+
+
+def test_non_egress_tool_is_not_affected_by_egress_rule(monkeypatch):
+    baseline = _make_baseline(commands=["query_db"], allowed_resources=[])
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.0)
+    store = MagicMock(spec=BaselineStore)
+
+    decision, _, _ = evaluate_request(
+        baseline, SIGNATURE, "query_db", {"query": "SELECT 1"}, store
+    )
+
     assert decision.triggered_by == "classification"

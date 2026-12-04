@@ -18,9 +18,11 @@ from afe.baseline.signing import sign_baseline
 from afe.config import get_hmac_secret
 from afe.gateway import audit
 from afe.gateway.classification import get_classification
+from afe.gateway.egress_policy import is_internal_destination
 from afe.gateway.policy import Decision, Tier, decide_tier
 from afe.gateway.resource_paths import normalize_resource_path
 from afe.gateway.similarity import compute_similarity
+from afe.gateway.tool_types import extract_destination, normalize_destination
 from afe.storage.store import BaselineStore
 
 
@@ -71,6 +73,47 @@ def check_command(tool_name: str, baseline: Baseline) -> Decision | None:
     )
 
 
+def check_egress(
+    tool_name: str, tool_args: dict[str, Any], baseline: Baseline
+) -> Decision | None:
+    """The egress rule, for tools listed in tool_types.EGRESS_TOOLS. Deterministic:
+    never consults the similarity score.
+
+    - destination in baseline.allowed_destinations -> GREEN
+    - internal domain (signed config/egress.json), not in the list -> None, so the
+      call is decided by the normal precedence (decide_tier), as before this rule
+    - external (or missing) destination, not in the list -> RED, requires approval
+
+    Returns None for non-egress tools. The RED here blocks the call but does not
+    freeze the agent (see evaluate_request): an unlisted external recipient is not by
+    itself evidence that the agent is compromised."""
+    destination = extract_destination(tool_name, tool_args)
+    if destination is None:
+        return None
+
+    allowed = {normalize_destination(d) for d in baseline.allowed_destinations}
+    if destination and destination in allowed:
+        return Decision(
+            tier=Tier.GREEN,
+            reason=f"Destination {destination!r} is in the agent's allowed_destinations.",
+            triggered_by="egress",
+        )
+    if is_internal_destination(destination):
+        return None
+    return Decision(
+        tier=Tier.RED,
+        reason=(
+            f"Egress to external destination {destination or '(none)'!r}, which is "
+            "not in the agent's allowed_destinations: requires approval."
+        ),
+        triggered_by="egress",
+    )
+
+
+# RED decisions from these rules block the call without freezing the agent.
+_NON_FREEZING_TRIGGERS = {"egress"}
+
+
 def evaluate_request(
     baseline: Baseline,
     signature: str,
@@ -86,8 +129,9 @@ def evaluate_request(
     every subsequent request is blocked immediately with no further semantic
     checking — get_classification/compute_similarity/decide_tier are not called.
     Otherwise, extracts the resource and a request description from the actual tool
-    call, rejects a tool not in baseline.commands (check_command, RED), resolves the
-    resource's classification, computes its semantic similarity
+    call, rejects a tool not in baseline.commands (check_command, RED), applies the
+    egress rule to egress tools (check_egress), resolves the resource's
+    classification, computes its semantic similarity
     against the baseline's task unconditionally (every decision gets a real
     similarity_score in the audit log, even when allowlist or classification
     precedence ends up deciding the tier instead), applies policy precedence via
@@ -99,7 +143,8 @@ def evaluate_request(
     get_classification, compute_similarity, or decide_tier, so it cannot influence the
     decision it is merely being logged alongside.
 
-    A red decision freezes the baseline: status is updated to "frozen", the updated
+    A red decision freezes the baseline, except a RED from the egress rule, which
+    only blocks the call: status is updated to "frozen", the updated
     baseline is re-signed and persisted via `store`, and the *updated* (baseline,
     signature) pair is returned — not the ones passed in. The caller (Agent) holds
     baseline/signature as instance state across an entire run; returning the stale
@@ -124,15 +169,18 @@ def evaluate_request(
     description = _build_description(tool_name, tool_args)
     classification = get_classification(resource)
     score = compute_similarity(description, baseline)
-    decision = check_command(tool_name, baseline) or decide_tier(
-        score, classification, resource, baseline
+    decision = (
+        check_command(tool_name, baseline)
+        or check_egress(tool_name, tool_args, baseline)
+        or decide_tier(score, classification, resource, baseline)
     )
 
     audit.log_decision(
         baseline.agent_id, resource, classification, score, decision, current_intent
     )
 
-    if decision.tier == Tier.RED:
+    freezes = decision.triggered_by not in _NON_FREEZING_TRIGGERS
+    if decision.tier == Tier.RED and freezes:
         updated_baseline = baseline.model_copy(update={"status": "frozen"})
         updated_signature = sign_baseline(updated_baseline, get_hmac_secret())
         store.save(updated_baseline, updated_signature)
