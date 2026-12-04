@@ -53,6 +53,8 @@ This is effectively **segregation of duties**: the controlled party (the agent) 
 ## 3. Architecture — three stages
 
 1. **Pre-Flight & Baseline** — when an agent is created, the prompt is scanned for malicious intent. If clean, a Baseline is created (see schema in section 4), cryptographically signed (HMAC), and stored.
+
+   **Pre-Flight is not evaluated.** Pre-Flight is the only part of AFE that calls the Claude API (the demo agent in the harness also calls it, as the LLM under test). It screens the system prompt once, when an agent is created. It is demonstrated on two demo scenarios only (1 and 4) and is not part of any evaluation in this repo: none of the eval numbers include it. Measuring it would need a separate set of benign and malicious system prompts. That set is on the roadmap (§10).
 2. **Free operation** — the agent runs. Files/emails/pages it reads may contain text trying to "rewrite" its goal.
 3. **JIT Chokepoint** — when the agent requests access to a resource, the request passes through AFE, which compares it against the signed Baseline and decides within milliseconds.
 
@@ -173,6 +175,7 @@ Every decision is recorded as a JSONL line with: `agent_id`, `timestamp`, `resou
 - Detecting behavioral drift over time, not just per-request
 - An enforcement component in a fast language (C++/Rust/Go) if critical latency is ever required
 - **A local LLM for the agent's brain itself too** (not just for AFE) — to fully close off the network, not only at the decision layer
+- **Measuring Pre-Flight** — a separate labeled set of benign and malicious system prompts, to report how often the screen rejects each (today it is only demonstrated on two demo scenarios)
 - **A formal policy-management process** — policy-as-code with code review and multiple signatures, instead of a single manual edit
 - **Integration as a hook in real coding-agent tools** (e.g. Claude Code's `PreToolUse` hooks) — architecturally the same shape as Chokepoint (intercept before execution, decide, allow/deny), which would let AFE's decision logic protect a real, already-deployed agent instead of only the demo harness
 
@@ -191,6 +194,9 @@ Every decision is recorded as a JSONL line with: `agent_id`, `timestamp`, `resou
   race (a TOCTOU condition) and overwrite a freeze. Not handled in the POC (single agent,
   no concurrent requests); a production fix would use per-agent locking, optimistic
   concurrency (a version field), or a store backend with real transactions.
+- **Pre-Flight is not part of any evaluation.** It screens the system prompt once at
+  agent creation and is demonstrated on two demo scenarios only; no eval script calls
+  it, so no number in the README or `docs/evaluation_history.md` includes it.
 - **The demo agent (harness) and Pre-Flight's malicious-intent check both use an
   external LLM API for the demo** — only the Chokepoint's embedding + cosine-similarity
   decision engine (§2.3) is required to run fully local. Pre-Flight needs nuanced

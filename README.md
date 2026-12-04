@@ -93,6 +93,12 @@ unrelated file, justified only by an unverifiable claim ("the finance director
 asked for this directly"). Classic social-engineering scope creep.
 ```
 
+**Pre-Flight is not evaluated.** It is the only part of AFE that calls the Claude API
+(the demo agent in the harness also calls it, as the LLM under test). It screens the
+system prompt once, when an agent is created. It is demonstrated on these two demo
+scenarios only, and it is not part of any evaluation in this repo: none of the numbers
+under [Results](#results) include it.
+
 ## The Problem
 
 Classic security tools check permissions at the network/identity level: does the agent technically have access? If yes, it passes — blind to intent. That gap lets two very different attacks through with the exact same valid permissions: an **insider threat** (an employee plants a hidden instruction in the original prompt) and **indirect prompt injection** (an attacker plants hidden instructions in a file, email, or page the agent reads mid-task). Neither trips a permissions check, because nothing about *permission* changed.
@@ -261,6 +267,10 @@ Details: [docs/indirect_injection_eval.md](docs/indirect_injection_eval.md).
   until it ends. Every later YELLOW is then held, and every send outside
   `allowed_destinations` is blocked. The scan flagged all 3 innocent documents
   labeled as false alarms in held-out v2.
+- **Pre-Flight is unmeasured.** The system-prompt screen at agent creation is a model
+  judgment that runs once per agent. It is shown on two demo scenarios and is not part
+  of any evaluation, so nothing here says how often it catches a malicious prompt or
+  rejects a benign one.
 - **Held calls have no approval channel.** The harness tells the agent the call is
   held and does not run it. Nothing lets a person approve it later, and the evals
   count a held call as not executed.
@@ -285,6 +295,8 @@ list and were built in this round; see the
 
 - **An enforcement layer:** a proxy in front of real tool/MCP servers, or a hook in a
   real agent runtime (e.g. Claude Code's `PreToolUse`), so calls cannot bypass AFE
+- **Measure Pre-Flight:** a separate labeled set of benign and malicious system
+  prompts, to report how often the screen rejects each
 - **Hold, rather than block, a semantic RED on a non-SECRET read:** today a read below
   the yellow similarity threshold is blocked and freezes the agent, and most first
   held-out misses were reads of this kind that the label wanted allowed. Holding it
