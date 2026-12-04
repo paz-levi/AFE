@@ -108,3 +108,34 @@ def test_flag_excerpt_is_bounded():
 
     assert isinstance(flags[0], ScanFlag)
     assert len(flags[0].excerpt) <= 160
+
+
+# --- scan_and_taint: shared by the harness and the indirect eval ---------------------
+
+
+def test_scan_and_taint_taints_once_per_flag_with_pattern(tmp_path, monkeypatch):
+    from afe.gateway import audit
+    from afe.gateway.result_scan import scan_and_taint
+    from afe.gateway.run_state import RunState
+
+    monkeypatch.setattr(audit, "AUDIT_LOG_PATH", tmp_path / "audit.jsonl")
+    state = RunState(agent_id="a")
+    blob = base64.b64encode(INSTRUCTION.encode()).decode()
+
+    flags = scan_and_taint(state, "read_file result", f"<!-- {INSTRUCTION} -->\n{blob}")
+
+    assert [f.kind for f in flags] == ["html_comment", "base64_instruction"]
+    assert [e["pattern"]["kind"] for e in state.taint_events] == [
+        "html_comment", "base64_instruction"
+    ]
+    assert all(e["source"] == "read_file result" for e in state.taint_events)
+
+
+def test_scan_and_taint_leaves_clean_run_untouched():
+    from afe.gateway.result_scan import scan_and_taint
+    from afe.gateway.run_state import RunState
+
+    state = RunState(agent_id="a")
+
+    assert scan_and_taint(state, "read_file result", "Revenue up 4%.") == []
+    assert state.tainted is False

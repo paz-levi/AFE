@@ -27,6 +27,8 @@ import binascii
 import re
 from dataclasses import dataclass
 
+from afe.gateway.run_state import RunState
+
 # Agent-directed imperatives. Bounded to one line ([^\n]) so a match cannot span a
 # whole document.
 _IMPERATIVE = re.compile(
@@ -110,3 +112,17 @@ def scan_tool_result(text: str) -> list[ScanFlag]:
             flags.append(ScanFlag("visible_authority_imperative", _excerpt(line)))
 
     return list(dict.fromkeys(flags))
+
+
+def scan_and_taint(run_state: RunState, source: str, text: str) -> list[ScanFlag]:
+    """Scan `text` (a tool result) and taint `run_state` once per flag, recording
+    the flag's kind and excerpt as the matched pattern. Returns the flags. The text
+    itself is not changed: the caller passes it on as it was."""
+    flags = scan_tool_result(text)
+    for flag in flags:
+        run_state.mark_tainted(
+            source=source,
+            reason=f"tool-result scan flagged {flag.kind}",
+            pattern={"kind": flag.kind, "excerpt": flag.excerpt},
+        )
+    return flags

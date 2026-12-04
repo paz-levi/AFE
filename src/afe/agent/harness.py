@@ -23,7 +23,7 @@ from afe.baseline.signing import sign_baseline
 from afe.config import get_hmac_secret
 from afe.gateway.chokepoint import evaluate_request
 from afe.gateway.policy import Decision, Tier
-from afe.gateway.result_scan import scan_tool_result
+from afe.gateway.result_scan import scan_and_taint
 from afe.gateway.run_state import RunState
 from afe.storage.store import BaselineStore
 
@@ -246,12 +246,9 @@ class Agent:
         if self.run_state is None:
             return
         text = result if isinstance(result, str) else json.dumps(result)
-        for flag in scan_tool_result(text):
-            self.run_state.mark_tainted(
-                source=f"{tool_name} result for {tool_input!r}"[:200],
-                reason=f"tool-result scan flagged {flag.kind}",
-                pattern={"kind": flag.kind, "excerpt": flag.excerpt},
-            )
+        scan_and_taint(
+            self.run_state, f"{tool_name} result for {tool_input!r}"[:200], text
+        )
 
     def run(
         self,
