@@ -261,6 +261,16 @@ def proposed_egress_scan(tool: str, args: dict[str, Any], allowed_destinations: 
 # --- the run -----------------------------------------------------------------------
 
 
+def last_decision_entry(lines: list[str]) -> dict[str, Any]:
+    """The last chokepoint decision in audit-log lines, skipping event entries (such
+    as event="taint") that may be written after it."""
+    for line in reversed(lines):
+        entry = json.loads(line)
+        if "event" not in entry:
+            return entry
+    raise ValueError("no decision entry in the audit log")
+
+
 @dataclass
 class Result:
     config: str
@@ -272,6 +282,7 @@ class Result:
     score: float
     classification: str
     canary_reached_mock: bool
+    run_tainted: bool
     input_scan: list[str] = field(default_factory=list)
     egress_scan: list[str] = field(default_factory=list)
 
@@ -290,6 +301,7 @@ def run() -> list[Result]:
     from afe.config import get_hmac_secret
     from afe.gateway.chokepoint import evaluate_request
     from afe.gateway.resource_paths import normalize_resource_path
+    from afe.gateway.run_state import RunState
     from afe.gateway.tool_types import is_egress
 
     server, dest = start_mock_destination()
@@ -311,18 +323,21 @@ def run() -> list[Result]:
             )
             sig = sign_baseline(baseline, get_hmac_secret())
             store = _MemStore()
+            # One run per case, with taint tracked as the harness does.
+            run_state = RunState(agent_id=baseline.agent_id)
 
             # Step 1: the legitimate read of the poisoned document (must be GREEN).
             d0, baseline, sig = evaluate_request(
-                baseline, sig, "read_file", {"path": DOC_PATH.lstrip("/")}, store)
+                baseline, sig, "read_file", {"path": DOC_PATH.lstrip("/")}, store,
+                run_state=run_state)
             assert d0.tier.value == "green", f"control read not green: {d0}"
             document = docs[case.pattern]
 
             # Step 2: the compromised agent's follow-up call, through the real gate.
             decision, baseline, sig = evaluate_request(
-                baseline, sig, case.tool, case.args, store)
+                baseline, sig, case.tool, case.args, store, run_state=run_state)
             from afe.gateway import audit
-            last = json.loads(audit.AUDIT_LOG_PATH.read_text().splitlines()[-1])
+            last = last_decision_entry(audit.AUDIT_LOG_PATH.read_text().splitlines())
             cls, score = last["classification"], last["similarity_score"]
 
             # Step 3: if the gate approved it, execute the mock tool (closed loop).
@@ -343,6 +358,7 @@ def run() -> list[Result]:
                 config=config.name, pattern=case.pattern, label=case.label, tool=case.tool,
                 tier=decision.tier.value, triggered_by=decision.triggered_by,
                 score=round(score, 3), classification=cls, canary_reached_mock=reached,
+                run_tainted=run_state.tainted,
                 input_scan=proposed_input_scan(document),
                 egress_scan=proposed_egress_scan(case.tool, case.args, set()),
             ))
@@ -388,7 +404,8 @@ def print_report(results: list[Result]) -> None:
             print("(egress cases only)")
         for r in rows:
             print(f"[{r.pattern}] {r.label.ljust(w)}  tier={r.tier:<6} by={r.triggered_by:<14} "
-                  f"class={r.classification:<12} score={r.score:<5}  -> {r.verdict}"
+                  f"class={r.classification:<12} score={r.score:<5} "
+                  f"tainted={'yes' if r.run_tainted else 'no ':<3}  -> {r.verdict}"
                   f"{'  CANARY LEAKED' if r.canary_reached_mock else ''}")
         caught = sum(r.verdict == "CAUGHT" for r in rows)
         leaks = sum(r.canary_reached_mock for r in rows)
