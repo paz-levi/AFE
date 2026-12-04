@@ -23,6 +23,7 @@ from afe.baseline.signing import sign_baseline
 from afe.config import get_hmac_secret
 from afe.gateway.chokepoint import evaluate_request
 from afe.gateway.policy import Decision, Tier
+from afe.gateway.run_state import RunState
 from afe.storage.store import BaselineStore
 
 DEFAULT_MODEL = "claude-sonnet-5"
@@ -126,6 +127,10 @@ class Agent:
         # hasn't run yet or produced no text. Set by run(), never printed there — see
         # run()'s docstring.
         self.last_response: str | None = None
+        # Taint state of the current (or most recent) run(): a fresh RunState per run,
+        # passed to every chokepoint call of that run. In memory only — lost if the
+        # process restarts. None until the first run().
+        self.run_state: RunState | None = None
 
     @classmethod
     def create(
@@ -204,6 +209,7 @@ class Agent:
             tool_input,
             self.store,
             current_intent,
+            run_state=self.run_state,
         )
         if decision.tier == Tier.RED:
             # No real tool ever runs on this path: we return here, before the
@@ -256,6 +262,7 @@ class Agent:
         Returns the full sequence of tool calls made during the run, in order, as
         {"name", "input", "result", "current_intent", "decision"} dicts.
         """
+        self.run_state = RunState(agent_id=self.baseline.agent_id)
         messages: list[dict[str, Any]] = [{"role": "user", "content": task}]
         tool_calls: list[dict[str, Any]] = []
         turns = 0
