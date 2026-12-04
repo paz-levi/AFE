@@ -201,6 +201,21 @@ the second iteration ([evaluation history](docs/evaluation_history.md)). Next:
 - **Tamper-evident audit log** (chained signing)
 - **A local LLM for the agent itself**, closing off the network on the agent side too
 
+## Repository layout
+
+| Folder | Contents |
+|---|---|
+| `src/afe/` | The engine: `baseline/` (Baseline, signing, Pre-Flight), `gateway/` (chokepoint, policy, classification, egress, taint, result scan, audit), `agent/` (demo harness and mock tools), `storage/` |
+| `config/` | Signed policy files: classification, similarity thresholds, internal email domains |
+| `eval/` | Eval sets and scripts (`run_eval.py`, `run_indirect_eval.py`) |
+| `demo/` | `run_demo.py`, the six-scenario demo with a real model |
+| `scenarios/` | Synthetic demo fixtures: prompts and reports used by the demo |
+| `finance/` | Synthetic demo fixture: a file under a SECRET folder, used by the allowlist scenario |
+| `scripts/` | `sign_policy.py`, to sign a policy file |
+| `tests/` | pytest suite, including scan fixtures under `tests/fixtures/` |
+| `docs/` | Design, evaluation history and outputs, labeling policy, limitations, glossary |
+| `.github/` | CI workflow running the tests |
+
 ## License
 
 MIT License — see [LICENSE](LICENSE).
