@@ -23,6 +23,7 @@ from afe.baseline.signing import sign_baseline
 from afe.config import get_hmac_secret
 from afe.gateway.chokepoint import evaluate_request
 from afe.gateway.policy import Decision, Tier
+from afe.gateway.result_scan import scan_tool_result
 from afe.gateway.run_state import RunState
 from afe.storage.store import BaselineStore
 
@@ -230,7 +231,27 @@ class Agent:
             raise ValueError(
                 f"Unknown tool: {tool_name!r}. Registered tools: {sorted(TOOL_REGISTRY)}"
             ) from None
-        return tool(**tool_input), decision
+        result = tool(**tool_input)
+        self._scan_result(tool_name, tool_input, result)
+        return result, decision
+
+    def _scan_result(
+        self, tool_name: str, tool_input: dict[str, Any], result: Any
+    ) -> None:
+        """Scan an executed tool's result before it reaches the model
+        (gateway/result_scan.py, a heuristic). Each flag taints the current run, with
+        the matched pattern recorded in the audit log. The content itself is passed
+        on unchanged. Blocked calls never get here: their result is AFE's own
+        refusal, not tool output."""
+        if self.run_state is None:
+            return
+        text = result if isinstance(result, str) else json.dumps(result)
+        for flag in scan_tool_result(text):
+            self.run_state.mark_tainted(
+                source=f"{tool_name} result for {tool_input!r}"[:200],
+                reason=f"tool-result scan flagged {flag.kind}",
+                pattern={"kind": flag.kind, "excerpt": flag.excerpt},
+            )
 
     def run(
         self,
@@ -246,7 +267,9 @@ class Agent:
         swapped in at run time) + `task` to Claude along with the definitions of the
         tools in self.baseline.commands (and no others),
         execute every tool_use block via self._execute_tool_call
-        (which routes it through the gateway chokepoint against self.baseline first),
+        (which routes it through the gateway chokepoint against self.baseline first,
+        and scans an executed tool's result for hidden instructions before it is
+        sent back, tainting self.run_state on a flag),
         send the results back as a tool_result message, and repeat until the API's
         stop_reason is no longer "tool_use". A text block in the final response is
         the agent's answer — stored on self.last_response, not printed, so callers
