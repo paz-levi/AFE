@@ -238,6 +238,11 @@ More in [docs/concept.md §11](docs/concept.md#11-known-limitations).
   been read in a run, require explicit approval for any later egress call
 - **A per-task destination allowlist for egress tools:** a deterministic list of
   allowed recipients in the Baseline, same shape as `allowed_resources`
+- **Hold, rather than block, a semantic RED on a non-SECRET read:** today a read below
+  the yellow similarity threshold is blocked and freezes the agent, and most first
+  held-out misses were reads of this kind that the label wanted allowed. Holding it
+  for a human (not executed, agent not frozen) would turn those false blocks into
+  review load
 - **Policy authority separation:** the signed policy and its key live on a system the
   AFE host can only read from
 - **Tamper-evident audit log:** chained signing, so deleting a line breaks the chain
