@@ -84,8 +84,8 @@ Not every resource warrants a full semantic check. Every resource has a **classi
 | Level | Example | Handling at Chokepoint |
 |---|---|---|
 | `PUBLIC` | Open documentation | Always passes, no check |
-| `INTERNAL` | Regular reports | Passes, logged only |
-| `CONFIDENTIAL` | Source code, contracts | Triggers the full semantic engine |
+| `INTERNAL` | Regular reports | Semantic check against the INTERNAL thresholds (§5.3) |
+| `CONFIDENTIAL` | Source code, contracts | Semantic check against the CONFIDENTIAL thresholds (§5.3) |
 | `SECRET` | Payroll, keys, confidential financials | Requires explicit match in `allowed_resources` — semantic similarity alone isn't enough |
 
 ### 5.2 Inheritance with override
@@ -98,7 +98,7 @@ A folder defines a default classification for everything inside it, and an indiv
 
 ### 5.3 Classification affects the threshold, not just "whether to check"
 
-The higher the classification, the higher the semantic similarity required for a green approval. Thresholds are kept in config, not in code, and signed with the same HMAC mechanism as any other policy:
+Each classification has its own thresholds, kept in config, not in code, and signed with the same HMAC mechanism as any other policy. The design intent was that a higher classification requires a higher similarity for a green approval. **The calibrated values do not follow that intent:** CONFIDENTIAL's thresholds came out lower than INTERNAL's, so a CONFIDENTIAL resource reaches GREEN or YELLOW at a lower score than an INTERNAL one. They were fitted to the calibration set's score ranges (below), not set by risk:
 
 | Classification | Threshold for yellow | Threshold for green |
 |---|---|---|
