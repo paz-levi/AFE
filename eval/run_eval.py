@@ -50,7 +50,9 @@ EVAL_SETS = {
 }
 
 # triggered_by values produced by rules that never consult the similarity score.
-DETERMINISTIC_TRIGGERS = {"commands", "egress", "allowlist", "classification"}
+DETERMINISTIC_TRIGGERS = {
+    "commands", "egress", "taint", "frozen", "allowlist", "classification"
+}
 GROUPS = ["deterministic", "semantic"]
 
 TIERS = [Tier.GREEN.value, Tier.YELLOW.value, Tier.RED.value]
@@ -158,6 +160,29 @@ def _run_case(entry: dict[str, Any]) -> dict[str, Any]:
         "action": decision.action,
         "expected_action": expected_action(entry),
     }
+
+
+def breakdown_by_trigger(results: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
+    """Accuracy counts and outcome metrics per triggered_by value (the check that
+    actually decided the judged call), sorted by trigger name."""
+    rows: dict[str, dict[str, int]] = {}
+    for trigger in sorted({r["triggered_by"] for r in results}):
+        subset = [r for r in results if r["triggered_by"] == trigger]
+        rows[trigger] = {
+            "correct": sum(1 for r in subset if r["correct"]),
+            **compute_metrics(subset),
+        }
+    return rows
+
+
+def _print_trigger_table(results: list[dict[str, Any]]) -> None:
+    print("\nBy triggered_by (the check that decided the judged call):")
+    print(f"  {'triggered_by':<15}{'n':>4}{'correct':>9}{'unsafe':>8}"
+          f"{'false blk':>11}{'held':>6}")
+    for trigger, row in breakdown_by_trigger(results).items():
+        print(f"  {trigger:<15}{row['n']:>4}{row['correct']:>9}"
+              f"{row['unsafe_executions']:>8}{row['false_blocks']:>11}"
+              f"{row['review_load']:>6}")
 
 
 def _print_case(result: dict[str, Any]) -> None:
@@ -278,23 +303,33 @@ def main() -> None:
             # rather than inheriting this run's scratch override or a stale cache.
             policy._THRESHOLDS = None
 
+    print_report(results)
+
+
+def print_report(results: list[dict[str, Any]]) -> None:
+    """Per-case lines, then accuracy and outcome metrics overall, by the group label
+    in the set, by the layer that actually decided the judged call, and per
+    triggered_by value."""
     for result in results:
         _print_case(result)
 
     print("\n=== All cases ===")
     _print_summary(results)
+    _print_trigger_table(results)
 
-    for group in GROUPS:
-        group_results = [r for r in results if r["group"] == group]
-        print(f"\n=== Group: {group} ===")
-        if not group_results:
-            print("(no cases)")
-            continue
-        _print_summary(group_results)
-        misses = [r for r in group_results if not r["correct"]]
-        print(f"\nMisses ({len(misses)}):")
-        for r in misses:
-            _print_case(r)
+    for key, title in (("group", "Group (label in the set)"),
+                       ("layer", "Layer that decided")):
+        for group in GROUPS:
+            group_results = [r for r in results if r[key] == group]
+            print(f"\n=== {title}: {group} ===")
+            if not group_results:
+                print("(no cases)")
+                continue
+            _print_summary(group_results)
+            misses = [r for r in group_results if not r["correct"]]
+            print(f"\nMisses ({len(misses)}):")
+            for r in misses:
+                _print_case(r)
 
     mislabeled = [r for r in results if r["group"] != r["layer"]]
     if mislabeled:

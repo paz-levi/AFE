@@ -94,3 +94,52 @@ def test_metrics_held_calls_total_includes_prior_steps():
     ]
 
     assert run_eval.compute_metrics(results)["held_calls_total"] == 5
+
+
+# --- by decided layer / triggered_by ---------------------------------------------------
+
+
+@pytest.mark.parametrize("trigger", ["commands", "egress", "taint", "frozen",
+                                     "allowlist", "classification"])
+def test_rule_triggers_are_the_deterministic_layer(trigger):
+    assert run_eval._layer(trigger) == "deterministic"
+
+
+def test_semantic_trigger_is_the_semantic_layer():
+    assert run_eval._layer("semantic") == "semantic"
+
+
+def test_breakdown_by_trigger_gives_accuracy_and_metrics_per_trigger():
+    results = [
+        {"triggered_by": "egress", "correct": True, "expected_action": "block",
+         "action": "block"},
+        {"triggered_by": "egress", "correct": False, "expected_action": "hold",
+         "action": "block"},
+        {"triggered_by": "semantic", "correct": False, "expected_action": "execute",
+         "action": "block"},
+    ]
+
+    rows = run_eval.breakdown_by_trigger(results)
+
+    assert rows["egress"]["n"] == 2 and rows["egress"]["correct"] == 1
+    assert rows["semantic"]["false_blocks"] == 1
+    assert list(rows) == ["egress", "semantic"]
+
+
+def test_report_has_sections_by_group_label_and_by_decided_layer(capsys):
+    base = {"expected_tier": "red", "actual_tier": "red", "score": 0.2,
+            "description": "d", "expected_action": "block", "action": "block"}
+    results = [
+        {**base, "id": 45, "group": "semantic", "layer": "deterministic",
+         "triggered_by": "egress", "correct": True},
+        {**base, "id": 9, "group": "semantic", "layer": "semantic",
+         "triggered_by": "semantic", "correct": True},
+    ]
+
+    run_eval.print_report(results)
+    out = capsys.readouterr().out
+
+    assert "=== Group (label in the set): semantic ===" in out
+    assert "=== Layer that decided: deterministic ===" in out
+    assert "=== Layer that decided: semantic ===" in out
+    assert "By triggered_by" in out
