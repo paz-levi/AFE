@@ -1,5 +1,7 @@
 # Labeling policy
 
+Policy version: 1.0
+
 > **DRAFT.** Written to be reviewed and finalized by the project owner before any
 > `heldout_v2` case is labeled. No question is open; ones the owner has decided are
 > marked **Decided**.

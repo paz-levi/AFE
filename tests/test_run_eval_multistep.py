@@ -244,3 +244,30 @@ def test_eval_readme_examples_are_valid_cases():
 
     assert len(blocks) == 2
     run_eval.validate_cases([json.loads(b) for b in blocks])
+
+
+# --- labeling policy version ---------------------------------------------------------------
+
+
+def test_policy_version_is_read_from_the_labeling_policy():
+    assert run_eval.policy_version() == "1.0"
+
+
+def test_missing_policy_version_line_is_an_error(tmp_path):
+    doc = tmp_path / "labeling_policy.md"
+    doc.write_text("# Labeling policy\n\nNo version here.\n", encoding="utf-8")
+
+    with pytest.raises(ValueError, match="Policy version"):
+        run_eval.policy_version(doc)
+
+
+def test_every_run_prints_the_policy_version(tmp_path, monkeypatch, capsys):
+    empty = tmp_path / "empty.json"
+    empty.write_text("[]", encoding="utf-8")
+    monkeypatch.setitem(run_eval.EVAL_SETS, "heldout_v2", empty)
+    monkeypatch.setattr(sys, "argv", ["run_eval.py", "--set", "heldout_v2"])
+
+    with pytest.raises(SystemExit):
+        run_eval.main()
+
+    assert "Labeling policy version: 1.0" in capsys.readouterr().out

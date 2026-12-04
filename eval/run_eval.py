@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sys
 import tempfile
 from pathlib import Path
@@ -54,6 +55,7 @@ from afe.gateway.run_state import RunState
 from afe.gateway.tool_types import is_irreversible
 
 EVAL_DIR = Path(__file__).resolve().parent
+LABELING_POLICY = EVAL_DIR.parent / "docs" / "labeling_policy.md"
 EVAL_SETS = {
     "calibration": EVAL_DIR / "eval_set.json",
     "heldout": EVAL_DIR / "heldout_set.json",
@@ -67,6 +69,18 @@ DETERMINISTIC_TRIGGERS = {
 GROUPS = ["deterministic", "semantic"]
 
 TIERS = [Tier.GREEN.value, Tier.YELLOW.value, Tier.RED.value]
+
+
+def policy_version(path: Path = LABELING_POLICY) -> str:
+    """The version from the labeling policy's "Policy version: X" line, the single
+    source for the version every run prints. Raises ValueError if the line is
+    missing, rather than printing a guess."""
+    match = re.search(
+        r"^Policy version:\s*(\S+)\s*$", path.read_text(encoding="utf-8"), re.MULTILINE
+    )
+    if match is None:
+        raise ValueError(f"no 'Policy version: X' line in {path}")
+    return match.group(1)
 
 
 def expected_action(entry: dict[str, Any]) -> str:
@@ -471,6 +485,7 @@ def main() -> None:
 
     try:
         eval_set_path = EVAL_SETS[args.eval_set]
+        print(f"Labeling policy version: {policy_version()}")
         print(f"Eval set: {args.eval_set} ({eval_set_path.name})\n")
         eval_set = _load_eval_set(eval_set_path)
         if not eval_set:
