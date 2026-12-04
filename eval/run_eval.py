@@ -94,6 +94,9 @@ def _run_case(entry: dict[str, Any]) -> dict[str, Any]:
         "triggered_by": decision.triggered_by,
         "score": score,
         "correct": decision.tier.value == entry["expected_tier"],
+        # What happens to the call: execute / hold (YELLOW on an irreversible
+        # action, not executed) / block. Accuracy is still scored on the tier.
+        "action": decision.action,
     }
 
 
@@ -103,6 +106,7 @@ def _print_case(result: dict[str, Any]) -> None:
         f"[{result['id']:>2}] {marker:<7} expected={result['expected_tier']:<6} "
         f"actual={result['actual_tier']:<6} group={result['group']:<13} "
         f"triggered_by={result['triggered_by']:<14} "
+        f"action={result['action']:<7} "
         f"score={result['score']:.3f}  {result['description']}"
     )
 
