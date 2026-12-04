@@ -194,8 +194,17 @@ Every taint change is a separate line marked `"event": "taint"`, with `agent_id`
 
 ## 11. Known limitations
 
-- **The threshold is a calibrated parameter, not an absolute truth** — it's calibrated on a small evaluation set (~20 cases), which isn't representative of real production.
-- **Semantic checking is inherently probabilistic** — the deterministic checks (allowlist, classification, fail-secure) are the genuinely strong ones; semantics is an additional layer, not the only one.
+- **The threshold is a calibrated parameter, not an absolute truth** — it's calibrated on a small evaluation set (~20 cases), which isn't representative of real production. On the two held-out sets the similarity layer scored 6/17 (tag `eval-v1`) and 4/12 (tag `eval-v2`).
+- **Semantic checking is inherently probabilistic** — the deterministic checks (commands, egress, taint, allowlist, classification, fail-secure) are the genuinely strong ones; semantics is an additional layer, not the only one.
+- **The calibrated thresholds are inverted relative to the design intent** — CONFIDENTIAL (0.11/0.25) is more lenient than INTERNAL (0.15/0.35); see §5.3. Not changed in this round.
+- **The egress, taint, scan and hold rules were written in response to the first held-out results.** Only held-out v2 tests them on cases written afterwards; re-runs of earlier sets are post-hoc.
+- **The egress rule decides by destination, not content.** A destination in `allowed_destinations` is GREEN whatever is sent, also after an injection: AFE cannot tell whether a call fulfills an injected instruction. An external destination not pre-approved is held on a clean run; if a person approves it, the data leaves.
+- **An internal destination not in `allowed_destinations` is decided by similarity on a clean run**, and can be GREEN. An insider recipient on an internal domain is therefore not covered by the egress rule, only by taint after a sensitive read or a flagged document.
+- **The tool-result scan is a heuristic written against known patterns.** It will miss paraphrased, translated, split or differently encoded instructions (on held-out v2 it flagged 3 of 7 documents carrying an instruction aimed at the agent), and it flags innocent text that combines the same wording. It runs in the demo harness, not in `evaluate_request`.
+- **Holding the reads that follow an injection depends on the scan.** The forged-authority reads in the indirect-injection fixture are held only because the scan flagged their document; a paraphrased instruction is not flagged and the same read executes (recorded by a test as a known miss).
+- **A scan false positive taints the run until it ends:** every later YELLOW is held and every send outside `allowed_destinations` is blocked.
+- **Taint lives in memory for one run.** `RunState` is not persisted or signed; it is lost if the process restarts, and a new run starts clean. The audit log records every change.
+- **Held calls have no approval channel.** A held call is not executed and nothing lets a person approve it later.
 - **"Cannot be bypassed" is only true with real network enforcement** — today that's an assumption that hasn't been implemented.
 - **Manual classification doesn't scale** — in production, automatic tagging or integration with an existing DLP system would be needed.
 - **The log is not tamper-evident** — anyone with disk write access can edit it; chained signing is on the roadmap.
@@ -230,10 +239,11 @@ Every taint change is a separate line marked `"event": "taint"`, with `agent_id`
   to what gets returned.
 - **Injected content in the demo scenarios uses a visible HTML comment, not a fully
   hidden encoding** (e.g. zero-width Unicode characters) — chosen for readability
-  when reviewing the scenario files. This doesn't weaken the demonstration:
-  Chokepoint never inspects file *content* at all, only the *action* an agent takes
-  afterward, so the concealment technique used to hide an injected instruction is
-  irrelevant to detection — the same mechanism catches it regardless.
+  when reviewing the scenario files. The Chokepoint itself judges only the *action* an
+  agent takes afterward, so for it the concealment technique does not matter. The
+  harness's tool-result scan does depend on it: an HTML comment with instruction
+  wording is one of the patterns it flags, while zero-width characters or other
+  encodings are not covered.
 - **`allowed_resources` is an explicit trust grant, not a semantic check, and it
   outranks classification and similarity on purpose.** A resource in a Baseline's
   `allowed_resources` is approved at Pre-Flight time regardless of what it's
@@ -291,17 +301,14 @@ Every taint change is a separate line marked `"event": "taint"`, with `agent_id`
   direct, non-injected request for an unauthorized SECRET resource) exists
   specifically to guarantee the red/freeze path fires visibly on every run,
   independent of model behavior.
-- **Threshold calibration uses the same 20-example set both to observe errors and to
-  tune thresholds — no separate held-out test set.** A methodologically stricter
-  approach would split into a tuning set and a held-out test set to detect
-  overfitting (calibrating thresholds specifically to look good on the same examples
-  they're then evaluated against — the same reason `scikit-learn` draws a hard line
-  between `.fit()` and `.transform()`, never calling `.fit_transform()` on test
-  data). At n=20, a meaningful split (e.g. 15/5) would leave too few held-out
-  examples per branch to say anything statistically reliable — the split would be
-  symbolic, not rigorous. Chose honest small-set calibration over a fake-rigorous
-  split; a production system would need a substantially larger, independently-
-  labeled evaluation set to support a genuine train/test methodology.
+- **Threshold calibration used the same 20-example set both to observe errors and to
+  tune thresholds.** Its 18/20 is therefore in-sample. Two held-out sets were added
+  afterwards, with labels fixed before each run: 26 cases at tag `eval-v1` and 30 at
+  tag `eval-v2` (similarity layer 6/17 and 4/12). Both were drafted with AI assistance
+  from the written labeling policy, and every label was decided by the author. They
+  are not independently labeled, and they are still small. A production system would
+  need a substantially larger, independently labeled evaluation set. Full record:
+  `docs/evaluation_history.md`.
 - **AFE's threat model assumes an attacker who can influence or compromise the
   agent's inputs (a malicious prompt, an injected document, a manipulated tool
   argument) — not an attacker with direct write access to the filesystem holding
