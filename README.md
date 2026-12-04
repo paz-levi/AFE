@@ -4,7 +4,15 @@
 
 Alpha-Flow Engine (AFE) is a prototype decision engine for an LLM agent's tool calls. For each call it asks not "does the agent have permission?" but "does this call still match the task the agent was dispatched for?", and returns GREEN, YELLOW or RED with a reason and the name of the check that decided.
 
-**It has no enforcement layer.** Nothing forces an agent's tool calls through AFE; the demo harness in this repo calls it before every tool call, and blocks the call itself on RED. A proxy or hook that enforces this on a real agent is on the Roadmap. Everything here runs locally as a research prototype.
+**It has no enforcement layer.** Nothing forces an agent's tool calls through AFE. The demo harness in this repo calls it before every tool call: it blocks the call on RED, and does not run a call that AFE holds for human approval. A proxy or hook that enforces this on a real agent is on the Roadmap. Everything here runs locally as a research prototype.
+
+## Key findings
+
+- **Deterministic rules held on unseen cases.** On held-out v2 the commands, classification, allowlist and taint checks decided 11/11 cases correctly; the egress rule decided 5/7.
+- **The similarity layer is weak on unseen wording:** 6/17 on the first held-out set (tag `eval-v1`) and 4/12 on held-out v2 (tag `eval-v2`).
+- **Indirect-injection fixture:** after this round's changes, the canary secret left the system in 0 of 10 calls (2 at `eval-v1`). The fixture is small and scripted, and the read-side fix depends on a heuristic scan.
+
+Full record, with every miss and the commit that reproduces each number: [docs/evaluation_history.md](docs/evaluation_history.md).
 
 ## Quick start
 
