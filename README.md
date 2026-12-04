@@ -53,13 +53,14 @@ ANTHROPIC_API_KEY=sk-...
 ```
 
 **Using your own signing key.** Set `AFE_HMAC_SECRET` (environment or `.env`) and
-re-sign both policy files with it, or AFE will refuse to start: a signature made with
+re-sign all three policy files with it, or AFE will refuse to start: a signature made with
 a different key is indistinguishable from a tampered policy (fail-secure, see
 [docs/concept.md §2.4](docs/concept.md#24-core-principle-the-rules-themselves-are-locked-too-not-just-the-badge)).
 
 ```bash
 python scripts/sign_policy.py config/classification.json
 python scripts/sign_policy.py config/thresholds.json
+python scripts/sign_policy.py config/egress.json
 ```
 
 ## Demo
@@ -109,12 +110,20 @@ AFE is designed to be a chokepoint between the agent and every classified resour
 
 ```mermaid
 flowchart TD
-    A["1. Pre-Flight & Baseline\n(screen prompt, sign & store Baseline)"] --> B["2. Free operation\n(agent runs, reads files/emails/pages)"]
-    B --> C["3. JIT Chokepoint\n(every resource request passes through here)"]
+    A["1. Pre-Flight & Baseline\n(screen prompt, sign & store Baseline)"] --> B["2. Free operation\n(agent runs; the harness scans every tool result,\na flag taints the run)"]
+    B --> C["3. JIT Chokepoint\n(every tool call passes through here)"]
 
     C --> T{Tool in Baseline\ncommands?}
     T -->|no| RED0[["RED — blocked + agent frozen"]]
-    T -->|yes| D{Allowlisted\nresource?}
+    T -->|yes| X{Egress tool?}
+    X -->|yes| TA{Run tainted and destination\nnot pre-approved?}
+    TA -->|yes| RED3[["RED — blocked + agent frozen"]]
+    TA -->|no| EG{Destination in\nallowed_destinations?}
+    EG -->|yes| GREEN0[["GREEN — approved"]]
+    EG -->|no| INT{Internal domain?}
+    INT -->|no| HOLD0[["YELLOW — held for approval"]]
+    INT -->|yes| D
+    X -->|no| D{Allowlisted\nresource?}
     D -->|yes| GREEN1[["GREEN — approved"]]
     D -->|no| E{Classification\n= PUBLIC?}
     E -->|yes| GREEN2[["GREEN — approved"]]
@@ -123,8 +132,10 @@ flowchart TD
     F -->|no| G["Compare request to signed Baseline\n(cosine similarity vs. classification threshold)"]
     G --> H{Similarity}
     H -->|above green threshold| GREEN3[["GREEN — approved"]]
-    H -->|near threshold| YELLOW[["YELLOW — approved + logged for review"]]
-    H -->|below threshold| RED2[["RED — blocked + agent frozen"]]
+    H -->|below yellow threshold| RED2[["RED — blocked + agent frozen"]]
+    H -->|between| Y{Irreversible action,\nor run tainted?}
+    Y -->|no| YELLOW[["YELLOW — approved + logged"]]
+    Y -->|yes| HOLD1[["YELLOW — held for approval\n(not executed, agent not frozen)"]]
 ```
 
 ## Results
