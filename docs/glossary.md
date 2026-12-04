@@ -1,6 +1,6 @@
 # AFE — Glossary of Concepts
 
-> A map of every concept that came up in conversation, grouped by topic, with a short explanation and why it's relevant to your project.
+> The security, machine-learning and software-design concepts that AFE's documentation relies on, grouped by topic. Each entry gives a short definition and, where relevant, how the concept applies to AFE.
 
 ---
 
@@ -163,6 +163,3 @@ A security principle: the party being controlled/overseen shouldn't also be the 
 
 **Out-of-band**
 An action carried out through a channel entirely separate from the regular automated process. In AFE: a policy change (classification/threshold files) is done manually by a human who edits and re-signs, not through an API call or code running at runtime.
-
----
-*Save this file as `docs/glossary.md` — when Claude Code sees it, it will also use these terms consistently throughout the project.*
