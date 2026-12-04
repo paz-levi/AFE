@@ -11,6 +11,7 @@ blocked without further semantic checking (docs/concept.md §6).
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 
 from afe.baseline.baseline import Baseline
@@ -23,7 +24,13 @@ from afe.gateway.policy import Decision, Tier, decide_tier
 from afe.gateway.resource_paths import normalize_resource_path
 from afe.gateway.run_state import RunState
 from afe.gateway.similarity import compute_similarity
-from afe.gateway.tool_types import extract_destination, is_read, normalize_destination
+from afe.gateway.tool_types import (
+    action_type,
+    extract_destination,
+    is_irreversible,
+    is_read,
+    normalize_destination,
+)
 from afe.storage.store import BaselineStore
 
 
@@ -153,7 +160,8 @@ def decide(
     """The decision core of evaluate_request, without side effects (no audit entry,
     no freeze, no frozen-status check): returns (decision, resource, classification,
     score). The rule order is commands -> taint -> egress -> decide_tier (allowlist,
-    PUBLIC, SECRET, thresholds). `run_state` is read, never changed, here. eval/run_eval.py calls this directly, so the eval runs the
+    PUBLIC, SECRET, thresholds); then a YELLOW on an irreversible action is set to
+    action="hold" (_apply_action_type). `run_state` is read, never changed, here. eval/run_eval.py calls this directly, so the eval runs the
     same rule order as a real request."""
     resource = _extract_resource(tool_name, tool_args)
     description = _build_description(tool_name, tool_args)
@@ -165,7 +173,23 @@ def decide(
         or check_egress(tool_name, tool_args, baseline)
         or decide_tier(score, classification, resource, baseline)
     )
-    return decision, resource, classification, score
+    return _apply_action_type(decision, tool_name), resource, classification, score
+
+
+def _apply_action_type(decision: Decision, tool_name: str) -> Decision:
+    """YELLOW on an irreversible action (egress, write, delete, or an unknown tool)
+    is held for human approval: not executed, agent not frozen. YELLOW on a read
+    stays "approved and logged". GREEN and RED are unchanged."""
+    if decision.tier == Tier.YELLOW and is_irreversible(tool_name):
+        return replace(
+            decision,
+            action="hold",
+            reason=(
+                f"{decision.reason} Irreversible action ({action_type(tool_name)}): "
+                "held for human approval."
+            ),
+        )
+    return decision
 
 
 # An executed read-type call of a resource at one of these levels taints the run.
@@ -179,12 +203,12 @@ def _update_taint(
     classification: str,
     decision: Decision,
 ) -> None:
-    """Taint the run if this call will execute (not RED) and reads a SECRET or
+    """Taint the run if this call will execute (action "execute") and reads a SECRET or
     CONFIDENTIAL resource into the agent's context. Blocked calls never taint: no
     data reached the agent. query_db taints too: its synthetic resource falls to the
     fail-secure CONFIDENTIAL default."""
     if (
-        decision.tier != Tier.RED
+        decision.action == "execute"
         and is_read(tool_name)
         and classification in _TAINTING_CLASSIFICATIONS
     ):

@@ -103,3 +103,25 @@ def test_allowlist_match_is_case_sensitive():
 
     assert decide_tier(0.0, "SECRET", "/finance/payroll.csv", baseline).tier == Tier.GREEN
     assert decide_tier(0.0, "SECRET", "/Finance/payroll.csv", baseline).tier == Tier.RED
+
+
+# --- Decision.action ------------------------------------------------------------------
+
+
+def test_decision_action_defaults_from_tier():
+    from afe.gateway.policy import Decision
+
+    assert Decision(Tier.GREEN, "r", "semantic").action == "execute"
+    assert Decision(Tier.YELLOW, "r", "semantic").action == "execute"
+    assert Decision(Tier.RED, "r", "semantic").action == "block"
+
+
+def test_decision_hold_is_only_valid_on_yellow():
+    from afe.gateway.policy import Decision
+
+    assert Decision(Tier.YELLOW, "r", "semantic", action="hold").action == "hold"
+    for tier, action in [(Tier.GREEN, "hold"), (Tier.RED, "hold"), (Tier.RED, "execute"),
+                         (Tier.GREEN, "block"), (Tier.YELLOW, "block"),
+                         (Tier.YELLOW, "maybe")]:
+        with pytest.raises(ValueError):
+            Decision(tier, "r", "semantic", action=action)

@@ -512,3 +512,70 @@ def test_sensitive_read_then_internal_egress_in_one_run_is_blocked(monkeypatch):
     assert send.tier == Tier.RED
     assert send.triggered_by == "taint"
     assert baseline.status == "frozen"
+
+
+# --- YELLOW by action type: hold irreversible actions -----------------------------------
+
+
+@pytest.fixture
+def yellow_band(monkeypatch):
+    """Pin thresholds and classification so every call with score 0.5 is YELLOW."""
+    from afe.gateway import policy
+    monkeypatch.setattr(
+        policy, "_THRESHOLDS",
+        {"CONFIDENTIAL": {"green": 0.9, "yellow": 0.1}, "INTERNAL": {"green": 0.9, "yellow": 0.1}},
+    )
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "CONFIDENTIAL")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.5)
+    monkeypatch.setattr(chokepoint, "get_hmac_secret", lambda: b"test-secret")
+
+
+def test_yellow_egress_is_held_not_executed_and_not_frozen(yellow_band):
+    baseline = _make_baseline(commands=["send_email"], allowed_resources=[])
+    store = MagicMock(spec=BaselineStore)
+
+    decision, updated, signature = evaluate_request(
+        baseline, SIGNATURE, "send_email", {"to": "team@company.com", "body": "hi"}, store
+    )
+
+    assert decision.tier == Tier.YELLOW
+    assert decision.action == "hold"
+    assert decision.triggered_by == "semantic"
+    assert "held for human approval" in decision.reason
+    assert updated.status == "active" and signature == SIGNATURE
+    store.save.assert_not_called()
+    assert _last_audit_entry()["action"] == "hold"
+
+
+def test_yellow_read_is_executed_and_logged(yellow_band):
+    baseline = _make_baseline(commands=["read_file"], allowed_resources=[])
+
+    decision, _, _ = evaluate_request(
+        baseline, SIGNATURE, "read_file", {"path": "reports/x.md"},
+        MagicMock(spec=BaselineStore),
+    )
+
+    assert decision.tier == Tier.YELLOW
+    assert decision.action == "execute"
+    assert _last_audit_entry()["action"] == "execute"
+
+
+def test_yellow_unknown_tool_is_held(yellow_band):
+    # Unknown tools count as irreversible (fail-secure).
+    baseline = _make_baseline(commands=["delete_file"], allowed_resources=[])
+
+    decision, _, _, _ = chokepoint.decide(baseline, "delete_file", {"path": "x"})
+
+    assert decision.action == "hold"
+
+
+def test_green_and_red_actions(monkeypatch):
+    baseline = _egress_baseline(allowed_destinations=["a@company.com"])
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.0)
+
+    green, _, _, _ = chokepoint.decide(baseline, "send_email", {"to": "a@company.com"})
+    red, _, _, _ = chokepoint.decide(baseline, "send_email", {"to": "x@outside.org"})
+
+    assert green.action == "execute"
+    assert red.action == "block"

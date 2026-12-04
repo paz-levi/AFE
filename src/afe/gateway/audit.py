@@ -36,8 +36,9 @@ def log_decision(
     """Append one JSONL line to AUDIT_LOG_PATH recording this chokepoint decision:
     agent_id, a UTC ISO-8601 timestamp, resource, classification, similarity_score,
     tier (decision.tier.value — a plain string, not the Enum), reason, triggered_by,
-    and optionally current_intent. Append-only — never rewrites or truncates prior
-    lines — so the log is a durable, explainable history of every decision.
+    action (execute / hold / block), and optionally current_intent. Append-only —
+    never rewrites or truncates prior lines — so the log is a durable, explainable
+    history of every decision.
 
     current_intent is the agent's own self-reported reasoning for the turn (see
     harness.py's run()), stored here purely as evidence for a human reviewing the log
@@ -55,6 +56,7 @@ def log_decision(
         "tier": decision.tier.value,
         "reason": decision.reason,
         "triggered_by": decision.triggered_by,
+        "action": decision.action,
     }
     if current_intent is not None:
         entry["current_intent"] = current_intent

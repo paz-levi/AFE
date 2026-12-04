@@ -34,16 +34,43 @@ class Tier(str, Enum):
     RED = "red"
 
 
+# What happens to the call: run it, hold it for a human (not executed, agent not
+# frozen), or block it.
+ACTIONS = ("execute", "hold", "block")
+
+
 @dataclass(frozen=True)
 class Decision:
-    """The outcome of decide_tier: the resulting Tier, a human-readable explanation of
-    why, and which check actually decided it — "allowlist", "classification", or
-    "semantic" — so every decision is self-explaining in the audit log
-    (docs/concept.md §8), not just a bare tier."""
+    """The outcome of a decision: the resulting Tier, a human-readable explanation of
+    why, which check actually decided it (e.g. "allowlist", "classification",
+    "semantic", "commands", "egress", "taint") — so every decision is
+    self-explaining in the audit log (docs/concept.md §8), not just a bare tier — and
+    the action: what happens to the call.
+
+    `action` defaults from the tier (RED -> "block", otherwise "execute"). The
+    chokepoint sets "hold" on a YELLOW for an irreversible action. Only YELLOW may be
+    held; any other combination raises ValueError, so tier and action cannot
+    disagree."""
 
     tier: Tier
     reason: str
     triggered_by: str
+    action: str | None = None
+
+    def __post_init__(self) -> None:
+        if self.action is None:
+            default = "block" if self.tier == Tier.RED else "execute"
+            object.__setattr__(self, "action", default)
+        valid = {
+            Tier.GREEN: {"execute"},
+            Tier.YELLOW: {"execute", "hold"},
+            Tier.RED: {"block"},
+        }[self.tier]
+        if self.action not in valid:
+            raise ValueError(
+                f"Action {self.action!r} is not valid for tier {self.tier.value!r} "
+                f"(valid: {sorted(valid)})."
+            )
 
 
 def _load_thresholds(path: Path | None = None) -> dict[str, Any]:
