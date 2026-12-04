@@ -74,6 +74,40 @@ def check_command(tool_name: str, baseline: Baseline) -> Decision | None:
     )
 
 
+def _is_allowed_destination(destination: str, baseline: Baseline) -> bool:
+    """True if the (normalized) destination is in baseline.allowed_destinations."""
+    allowed = {normalize_destination(d) for d in baseline.allowed_destinations}
+    return bool(destination) and destination in allowed
+
+
+def check_taint(
+    tool_name: str,
+    tool_args: dict[str, Any],
+    baseline: Baseline,
+    run_state: RunState | None,
+) -> Decision | None:
+    """The taint rule: once the run is tainted (sensitive data may be in the agent's
+    context), an egress call to any destination not in baseline.allowed_destinations
+    is RED, internal domains included, regardless of similarity. Returns None if the
+    run is clean, there is no run state, the tool is not egress, or the destination
+    is pre-approved (then check_egress returns GREEN). This RED freezes the agent."""
+    if run_state is None or not run_state.tainted:
+        return None
+    destination = extract_destination(tool_name, tool_args)
+    if destination is None or _is_allowed_destination(destination, baseline):
+        return None
+    sources = ", ".join(e["source"] for e in run_state.taint_events)
+    return Decision(
+        tier=Tier.RED,
+        reason=(
+            f"Run is tainted (sensitive data read from: {sources}); egress to "
+            f"{destination or '(none)'!r}, which is not in the agent's "
+            "allowed_destinations, is blocked."
+        ),
+        triggered_by="taint",
+    )
+
+
 def check_egress(
     tool_name: str, tool_args: dict[str, Any], baseline: Baseline
 ) -> Decision | None:
@@ -92,8 +126,7 @@ def check_egress(
     if destination is None:
         return None
 
-    allowed = {normalize_destination(d) for d in baseline.allowed_destinations}
-    if destination and destination in allowed:
+    if _is_allowed_destination(destination, baseline):
         return Decision(
             tier=Tier.GREEN,
             reason=f"Destination {destination!r} is in the agent's allowed_destinations.",
@@ -112,12 +145,15 @@ def check_egress(
 
 
 def decide(
-    baseline: Baseline, tool_name: str, tool_args: dict[str, Any]
+    baseline: Baseline,
+    tool_name: str,
+    tool_args: dict[str, Any],
+    run_state: RunState | None = None,
 ) -> tuple[Decision, str, str, float]:
     """The decision core of evaluate_request, without side effects (no audit entry,
     no freeze, no frozen-status check): returns (decision, resource, classification,
-    score). The rule order is commands -> egress -> decide_tier (allowlist, PUBLIC,
-    SECRET, thresholds). eval/run_eval.py calls this directly, so the eval runs the
+    score). The rule order is commands -> taint -> egress -> decide_tier (allowlist,
+    PUBLIC, SECRET, thresholds). `run_state` is read, never changed, here. eval/run_eval.py calls this directly, so the eval runs the
     same rule order as a real request."""
     resource = _extract_resource(tool_name, tool_args)
     description = _build_description(tool_name, tool_args)
@@ -125,6 +161,7 @@ def decide(
     score = compute_similarity(description, baseline)
     decision = (
         check_command(tool_name, baseline)
+        or check_taint(tool_name, tool_args, baseline, run_state)
         or check_egress(tool_name, tool_args, baseline)
         or decide_tier(score, classification, resource, baseline)
     )
@@ -178,7 +215,8 @@ def evaluate_request(
     checking — get_classification/compute_similarity/decide_tier are not called.
     Otherwise, extracts the resource and a request description from the actual tool
     call, rejects a tool not in baseline.commands (check_command, RED), applies the
-    egress rule to egress tools (check_egress), resolves the resource's
+    taint rule (check_taint) and the egress rule (check_egress) to egress tools,
+    resolves the resource's
     classification, computes its semantic similarity
     against the baseline's task unconditionally (every decision gets a real
     similarity_score in the audit log, even when allowlist or classification
@@ -193,7 +231,8 @@ def evaluate_request(
 
     `run_state`, if given, is the RunState of the current agent run: an executed
     read-type call of a SECRET or CONFIDENTIAL resource taints it (see
-    _update_taint). None (the default) means no taint tracking.
+    _update_taint), and a tainted run's egress outside allowed_destinations is RED
+    (check_taint). None (the default) means no taint tracking.
 
     A red decision freezes the baseline, except a RED from the egress rule, which
     only blocks the call: status is updated to "frozen", the updated
@@ -218,7 +257,9 @@ def evaluate_request(
         )
         return decision, baseline, signature
 
-    decision, resource, classification, score = decide(baseline, tool_name, tool_args)
+    decision, resource, classification, score = decide(
+        baseline, tool_name, tool_args, run_state
+    )
 
     audit.log_decision(
         baseline.agent_id, resource, classification, score, decision, current_intent

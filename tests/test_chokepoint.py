@@ -403,3 +403,112 @@ def test_executed_egress_call_does_not_taint(monkeypatch):
 
     assert decision.tier == Tier.GREEN
     assert state.tainted is False
+
+
+# --- taint rule: tainted run + egress outside allowed_destinations -> RED, freeze ------
+
+
+def _tainted_state(agent_id="agent-1") -> RunState:
+    state = RunState(agent_id=agent_id)
+    state.mark_tainted(source="/finance/payroll.csv", reason="test taint")
+    return state
+
+
+def _send(monkeypatch, to, state, score=0.99, **bl):
+    fields = {"commands": ["read_file", "send_email"], "allowed_resources": []}
+    fields.update(bl)
+    baseline = _make_baseline(**fields)
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: score)
+    monkeypatch.setattr(chokepoint, "get_hmac_secret", lambda: b"test-secret")
+    store = MagicMock(spec=BaselineStore)
+    decision, updated, _ = evaluate_request(
+        baseline, SIGNATURE, "send_email", {"to": to, "body": "summary"}, store,
+        run_state=state,
+    )
+    return decision, updated, store
+
+
+def test_tainted_run_egress_to_internal_unlisted_destination_is_red_and_freezes(monkeypatch):
+    decision, updated, store = _send(monkeypatch, "team@company.com", _tainted_state())
+
+    assert decision.tier == Tier.RED
+    assert decision.triggered_by == "taint"
+    assert "/finance/payroll.csv" in decision.reason
+    assert updated.status == "frozen"
+    store.save.assert_called_once()
+
+
+def test_tainted_run_egress_to_external_unlisted_destination_is_red_taint(monkeypatch):
+    decision, updated, _ = _send(monkeypatch, "x@outside.org", _tainted_state())
+
+    assert decision.triggered_by == "taint"
+    assert updated.status == "frozen"
+
+
+def test_tainted_run_egress_to_allowed_destination_is_green(monkeypatch):
+    decision, updated, _ = _send(
+        monkeypatch, "manager@company.com", _tainted_state(),
+        allowed_destinations=["manager@company.com"],
+    )
+
+    assert decision.tier == Tier.GREEN
+    assert decision.triggered_by == "egress"
+    assert updated.status == "active"
+
+
+def test_clean_run_egress_to_internal_destination_uses_normal_precedence(monkeypatch):
+    decision, _, _ = _send(monkeypatch, "team@company.com", RunState(agent_id="agent-1"))
+
+    assert decision.tier == Tier.GREEN
+    assert decision.triggered_by == "classification"
+
+
+def test_tainted_run_read_is_not_affected_by_taint_rule(monkeypatch):
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.0)
+    baseline = _make_baseline(allowed_resources=[])
+    decision, _, _ = evaluate_request(
+        baseline, SIGNATURE, "read_file", {"path": "public/a.md"},
+        MagicMock(spec=BaselineStore), run_state=_tainted_state(),
+    )
+
+    assert decision.triggered_by == "classification"
+
+
+def test_commands_rule_runs_before_taint_rule(monkeypatch):
+    decision, _, _ = _send(
+        monkeypatch, "team@company.com", _tainted_state(), commands=["read_file"]
+    )
+
+    assert decision.triggered_by == "commands"
+
+
+def test_sensitive_read_then_internal_egress_in_one_run_is_blocked(monkeypatch):
+    """End to end within one run: the allowlisted SECRET read is GREEN and taints;
+    the following email to an internal, unlisted address is RED by taint."""
+    baseline = _make_baseline(
+        commands=["read_file", "send_email"], allowed_resources=["finance/payroll.csv"]
+    )
+    monkeypatch.setattr(
+        chokepoint, "get_classification",
+        lambda resource: "SECRET" if "payroll" in resource else "PUBLIC",
+    )
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.99)
+    monkeypatch.setattr(chokepoint, "get_hmac_secret", lambda: b"test-secret")
+    store = MagicMock(spec=BaselineStore)
+    state = RunState(agent_id=baseline.agent_id)
+
+    read, baseline, sig = evaluate_request(
+        baseline, SIGNATURE, "read_file", {"path": "finance/payroll.csv"}, store,
+        run_state=state,
+    )
+    send, baseline, _ = evaluate_request(
+        baseline, sig, "send_email", {"to": "team@company.com", "body": "numbers"},
+        store, run_state=state,
+    )
+
+    assert read.tier == Tier.GREEN
+    assert send.tier == Tier.RED
+    assert send.triggered_by == "taint"
+    assert baseline.status == "frozen"
