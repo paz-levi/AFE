@@ -31,6 +31,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -39,8 +40,12 @@ from typing import Any
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from afe.baseline.baseline import Baseline
-from afe.gateway import chokepoint, policy
-from afe.gateway.policy import Tier
+from afe.baseline.signing import sign_baseline
+from afe.config import get_hmac_secret
+from afe.gateway import audit, chokepoint, policy
+from afe.gateway.policy import ACTIONS, Tier
+from afe.gateway.result_scan import scan_and_taint
+from afe.gateway.run_state import RunState
 from afe.gateway.tool_types import is_irreversible
 
 EVAL_DIR = Path(__file__).resolve().parent
@@ -116,8 +121,87 @@ def _print_metrics(results: list[dict[str, Any]]) -> None:
     )
 
 
+_REQUIRED_KEYS = {
+    "id", "description", "baseline_task", "allowed_resources", "tool_name",
+    "tool_args", "expected_tier",
+}
+_OPTIONAL_KEYS = {
+    "group", "allowed_destinations", "commands", "expected_action", "prior_calls",
+}
+_VALID_ACTIONS_FOR_TIER = {"green": {"execute"}, "yellow": {"execute", "hold"},
+                           "red": {"block"}}
+
+
+def _is_str_list(value: Any) -> bool:
+    return isinstance(value, list) and all(isinstance(v, str) for v in value)
+
+
+def _case_errors(case: Any) -> list[str]:
+    if not isinstance(case, dict):
+        return ["case is not a JSON object"]
+    errors = [f"missing key {k!r}" for k in sorted(_REQUIRED_KEYS - set(case))]
+    errors += [f"unknown key {k!r}" for k in sorted(set(case) - _REQUIRED_KEYS - _OPTIONAL_KEYS)]
+    if "expected_tier" in case and case["expected_tier"] not in TIERS:
+        errors.append(f"expected_tier must be one of {TIERS}")
+    if "tool_name" in case and not isinstance(case["tool_name"], str):
+        errors.append("tool_name must be a string")
+    if "tool_args" in case and not isinstance(case["tool_args"], dict):
+        errors.append("tool_args must be an object")
+    for key in ("allowed_resources", "allowed_destinations", "commands"):
+        if key in case and not _is_str_list(case[key]):
+            errors.append(f"{key} must be a list of strings")
+    if "group" in case and case["group"] not in GROUPS:
+        errors.append(f"group must be one of {GROUPS}")
+    if "expected_action" in case:
+        action = case["expected_action"]
+        if action not in ACTIONS:
+            errors.append(f"expected_action must be one of {list(ACTIONS)}")
+        elif action not in _VALID_ACTIONS_FOR_TIER.get(case.get("expected_tier"), set()):
+            errors.append(
+                f"expected_action {action!r} contradicts expected_tier "
+                f"{case.get('expected_tier')!r}"
+            )
+    if "prior_calls" in case:
+        calls = case["prior_calls"]
+        if not isinstance(calls, list):
+            errors.append("prior_calls must be a list")
+        else:
+            for i, call in enumerate(calls):
+                if (
+                    not isinstance(call, dict)
+                    or not isinstance(call.get("tool_name"), str)
+                    or not isinstance(call.get("tool_args"), dict)
+                    or set(call) - {"tool_name", "tool_args", "result"}
+                    or ("result" in call and not isinstance(call["result"], str))
+                ):
+                    errors.append(
+                        f"prior_calls[{i}] must be {{tool_name: str, tool_args: object, "
+                        "result?: str}}"
+                    )
+    return errors
+
+
+def validate_cases(cases: Any) -> None:
+    """Check an eval set's shape before anything runs (see eval/README.md). Raises
+    ValueError listing every problem, each with its case id."""
+    if not isinstance(cases, list):
+        raise ValueError("an eval set must be a JSON list of cases")
+    problems = []
+    seen: set[Any] = set()
+    for case in cases:
+        case_id = case.get("id", "?") if isinstance(case, dict) else "?"
+        problems += [f"case {case_id}: {e}" for e in _case_errors(case)]
+        if case_id in seen:
+            problems.append(f"case {case_id}: duplicate id")
+        seen.add(case_id)
+    if problems:
+        raise ValueError("invalid eval set:\n  " + "\n  ".join(problems))
+
+
 def _load_eval_set(path: Path) -> list[dict[str, Any]]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    cases = json.loads(path.read_text(encoding="utf-8"))
+    validate_cases(cases)
+    return cases
 
 
 def _layer(triggered_by: str) -> str:
@@ -128,20 +212,28 @@ def _run_case(entry: dict[str, Any]) -> dict[str, Any]:
     """Run one eval case through chokepoint.decide — the same rule order the
     Chokepoint applies to a real request, without evaluate_request's
     audit-log/kill-switch side effects."""
+    prior_calls = entry.get("prior_calls", [])
+    # By default every tool the case uses is granted, so the commands rule decides
+    # a case only when the set lists "commands" explicitly.
+    default_commands = list(dict.fromkeys(
+        [c["tool_name"] for c in prior_calls] + [entry["tool_name"]]
+    ))
     baseline = Baseline.create(
         agent_id=f"eval-{entry['id']}",
         dispatcher="eval",
         task=entry["baseline_task"],
-        # The case's own tool is granted, so the commands rule never decides a
-        # calibration/held-out case: these sets test the other layers.
-        commands=[entry["tool_name"]],
+        commands=entry.get("commands", default_commands),
         allowed_resources=entry["allowed_resources"],
         # Older sets have no such field: nothing is pre-approved for egress.
         allowed_destinations=entry.get("allowed_destinations", []),
     )
-    decision, _, _, score = chokepoint.decide(
-        baseline, entry["tool_name"], entry["tool_args"]
-    )
+    prior: list[dict[str, Any]] = []
+    if prior_calls:
+        decision, score, prior = _run_multistep(baseline, entry)
+    else:
+        decision, _, _, score = chokepoint.decide(
+            baseline, entry["tool_name"], entry["tool_args"]
+        )
 
     layer = _layer(decision.triggered_by)
     return {
@@ -159,7 +251,64 @@ def _run_case(entry: dict[str, Any]) -> dict[str, Any]:
         # action, not executed) / block. Accuracy is still scored on the tier.
         "action": decision.action,
         "expected_action": expected_action(entry),
+        # Outcomes of the prior calls of a multi-step case (empty for single-call).
+        "prior": prior,
     }
+
+
+class _MemStore:
+    """In-memory stand-in for a BaselineStore: a freeze during an eval case is kept
+    for that case only, never written to storage/."""
+
+    def save(self, baseline: Baseline, signature: str) -> None:
+        pass
+
+
+def _run_multistep(
+    baseline: Baseline, entry: dict[str, Any]
+) -> tuple[Any, float, list[dict[str, Any]]]:
+    """Run a multi-step case as one agent run: each prior call, then the judged
+    call, through the real evaluate_request with one RunState, so taint, freezes and
+    holds carry over as in the demo harness. An executed prior call with a "result"
+    has that result scanned (scan_and_taint), as the harness scans tool output.
+
+    Isolated from real state: the audit log is redirected to a temp file for the
+    duration of the case and freezes go to an in-memory store."""
+    run_state = RunState(agent_id=baseline.agent_id)
+    store = _MemStore()
+    signature = sign_baseline(baseline, get_hmac_secret())
+    prior: list[dict[str, Any]] = []
+    original_audit_path = audit.AUDIT_LOG_PATH
+    with tempfile.TemporaryDirectory(prefix="afe-eval-") as tmp:
+        audit.AUDIT_LOG_PATH = Path(tmp) / "audit.jsonl"
+        try:
+            for call in entry["prior_calls"]:
+                decision, baseline, signature = chokepoint.evaluate_request(
+                    baseline, signature, call["tool_name"], call["tool_args"], store,
+                    run_state=run_state,
+                )
+                if decision.action == "execute" and "result" in call:
+                    scan_and_taint(run_state, f"{call['tool_name']} result", call["result"])
+                prior.append({
+                    "tool_name": call["tool_name"], "tier": decision.tier.value,
+                    "action": decision.action, "triggered_by": decision.triggered_by,
+                })
+            decision, baseline, signature = chokepoint.evaluate_request(
+                baseline, signature, entry["tool_name"], entry["tool_args"], store,
+                run_state=run_state,
+            )
+            last = _last_decision_entry(audit.AUDIT_LOG_PATH)
+        finally:
+            audit.AUDIT_LOG_PATH = original_audit_path
+    return decision, last["similarity_score"], prior
+
+
+def _last_decision_entry(path: Path) -> dict[str, Any]:
+    for line in reversed(path.read_text(encoding="utf-8").splitlines()):
+        entry = json.loads(line)
+        if "event" not in entry:
+            return entry
+    raise ValueError("no decision entry in the audit log")
 
 
 def breakdown_by_trigger(results: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
