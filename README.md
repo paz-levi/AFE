@@ -214,6 +214,10 @@ only the similarity score decided. Details, per case and per layer:
 - **Tool results are not inspected.** The chokepoint sees the agent's outgoing calls,
   never the content the agent read, so it cannot tell that a document contained
   instructions.
+- **Taint lives in memory for one run only.** A run's taint state (`RunState`) is held
+  by the agent process for the duration of one `Agent.run()`. It is not persisted or
+  signed, so it is lost if the process restarts, and a new run starts clean. The
+  audit log keeps a record of every taint change.
 - **Case-insensitive matching only in the strict direction.** Folder rules and upward
   overrides match in any casing. The allowlist and downward (PUBLIC) overrides match
   exact case only, so on a case-insensitive filesystem a case variant of an
