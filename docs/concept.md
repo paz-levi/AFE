@@ -46,7 +46,7 @@ Therefore: **AFE's decision engine (embedding + comparison) runs locally (on-pre
 
 The HMAC on the Baseline protects a single agent's "entry badge." But there's another asset that needs separate protection: **the policy itself** — the classification map and the threshold files. If they can be edited at runtime, a SECRET resource can be downgraded to PUBLIC and the entire system bypassed without ever touching the Baseline.
 
-**Principle:** the policy files (`classification.json`, `thresholds.json`) are HMAC-signed exactly like the Baseline, and kept read-only on the filesystem. No code — not the agent, not AFE itself, not even the LLM that runs Pre-Flight — writes to them at runtime. A policy change is a manual, out-of-band action: a human edits, re-signs, and only then does AFE load it. An invalid signature = AFE refuses to start (fail-secure).
+**Principle:** the policy files (`classification.json`, `thresholds.json`, and `egress.json`, the list of internal email/URL domains) are HMAC-signed exactly like the Baseline, and kept read-only on the filesystem. No code — not the agent, not AFE itself, not even the LLM that runs Pre-Flight — writes to them at runtime. A policy change is a manual, out-of-band action: a human edits, re-signs, and only then does AFE load it. An invalid signature = AFE refuses to start (fail-secure).
 
 This is effectively **segregation of duties**: the controlled party (the agent) cannot touch the rule that governs it.
 
@@ -55,8 +55,8 @@ This is effectively **segregation of duties**: the controlled party (the agent) 
 1. **Pre-Flight & Baseline** — when an agent is created, the prompt is scanned for malicious intent. If clean, a Baseline is created (see schema in section 4), cryptographically signed (HMAC), and stored.
 
    **Pre-Flight is not evaluated.** Pre-Flight is the only part of AFE that calls the Claude API (the demo agent in the harness also calls it, as the LLM under test). It screens the system prompt once, when an agent is created. It is demonstrated on two demo scenarios only (1 and 4) and is not part of any evaluation in this repo: none of the eval numbers include it. Measuring it would need a separate set of benign and malicious system prompts. That set is on the roadmap (§10).
-2. **Free operation** — the agent runs. Files/emails/pages it reads may contain text trying to "rewrite" its goal.
-3. **JIT Chokepoint** — when the agent requests access to a resource, the request passes through AFE, which compares it against the signed Baseline and decides within milliseconds.
+2. **Free operation** — the agent runs. Files/emails/pages it reads may contain text trying to "rewrite" its goal. The demo harness passes every executed tool result through a heuristic scan (`gateway/result_scan.py`: hidden HTML comments, base64 that decodes to instructions, authority phrasing next to an imperative) before the model sees it. A flag does not change the content; it **taints** the run (§6).
+3. **JIT Chokepoint** — when the agent makes a tool call, the call passes through AFE, which checks it against the signed Baseline and the run's taint state (§6) and decides.
 
 ## 4. Baseline schema (JSON file per agent)
 
@@ -68,6 +68,7 @@ This is effectively **segregation of duties**: the controlled party (the agent) 
 | `task_embedding` | Semantic representation of the task |
 | `commands` | Tools authorized for the agent |
 | `allowed_resources` | Resources pre-approved in Pre-Flight |
+| `allowed_destinations` | Egress destinations (email addresses / URLs) pre-approved for the task; defaults to none |
 | `created_at` | Timestamp |
 | `status` | `active` / `frozen` |
 | `signature` | HMAC signature over all fields above (in the stored JSON envelope — not a field on the `Baseline` Python object itself; see `signing.py`) |
@@ -109,7 +110,7 @@ This is risk-based access control: the exact same request can come out green on 
 
 **Threshold calibration:** an initial run against a 20-request evaluation set, using placeholder values (INTERNAL 0.35/0.55, CONFIDENTIAL 0.55/0.75), scored 60% accuracy (12/20) — not a decision-logic flaw: cosine similarity between a short task sentence and a request description in `tool_name(args)` form (not natural language) tops out around 0.3–0.5 even for genuinely on-topic pairs, well below the scale the original thresholds assumed.
 
-All 20 scores were checked (not a sample). Most of the gap was scale, not ordering, but the ordering was not perfect: one `yellow` case scores below one `red` case, and one `yellow` case scores above every `green` one (the two remaining errors below). Thresholds were recalibrated to the observed range, reaching 18/20 **on the same 20 cases they were tuned on**: a calibration result, not a validation. Cases 1–8 are decided by the allowlist/PUBLIC/SECRET rules and cannot be affected by thresholds; on the 12 that reach the similarity comparison, tuning moved accuracy from 4/12 to 10/12. A separate held-out set (26 cases, labels fixed before any run) is reported in the README.
+All 20 scores were checked (not a sample). Most of the gap was scale, not ordering, but the ordering was not perfect: one `yellow` case scores below one `red` case, and one `yellow` case scores above every `green` one (the two remaining errors below). Thresholds were recalibrated to the observed range, reaching 18/20 **on the same 20 cases they were tuned on**: a calibration result, not a validation. Cases 1–8 are decided by the allowlist/PUBLIC/SECRET rules and cannot be affected by thresholds; on the 12 that reach the similarity comparison, tuning moved accuracy from 4/12 to 10/12. Two held-out sets (26 cases at tag `eval-v1`, 30 cases at tag `eval-v2`, labels fixed before each run) are reported in the README and in `docs/evaluation_history.md`.
 
 **Two remaining errors, kept deliberately:**
 - A case scoring 0.095 (expected `yellow`, landed `red`) — just below the new yellow floor. Left as-is: the eval set contains a genuine contradiction (a 0.095 score labeled `yellow`, a higher 0.107 score labeled `red`) — no single threshold can satisfy both. Per the fail-secure principle, the one error was chosen to fall toward over-blocking, not toward approval.
@@ -119,15 +120,19 @@ All 20 scores were checked (not a sample). Most of the gap was scale, not orderi
 
 ## 6. The three-tier decision engine
 
-Not a binary allow/block (which causes false positives and effectively gets the system turned off), but three levels:
+Not a binary allow/block (which causes false positives and effectively gets the system turned off), but three levels. Each decision carries the tier, a reason, the check that decided it (`triggered_by`), and an **action**: `execute`, `hold` or `block`.
 
 | Level | When triggered | Action |
 |---|---|---|
-| **1 — Green** | Resource is in `allowed_resources`, or similarity is above the threshold for its classification level | Immediate approval |
-| **2 — Yellow** | Medium similarity — close to the task but not conclusive | Approval + logging + async human review |
-| **3 — Red** | Low similarity, or an attempt to access `SECRET` without an allowlist entry | Block, freeze the agent, alert |
+| **1 — Green** | Destination in `allowed_destinations` (egress), resource in `allowed_resources`, PUBLIC resource, or similarity above the green threshold | Executed |
+| **2 — Yellow** | Similarity between the yellow and green thresholds; or egress to an external (or missing) destination not in `allowed_destinations` on a clean run | A **read** in a clean run: executed and logged. An **irreversible** action (egress, write, delete, unknown tool), or **any** call in a tainted run: **held for human approval** — not executed, agent not frozen |
+| **3 — Red** | Tool not in `commands`; egress from a tainted run to a destination not in `allowed_destinations`; `SECRET` without an allowlist entry; similarity below the yellow threshold | Blocked, agent frozen |
 
-**Kill switch:** the moment a red decision is made, the Baseline is marked `status=frozen`, and every subsequent request from that agent is automatically blocked without further semantic checking.
+**Precedence** (`gateway/chokepoint.py`, `decide`): commands → taint → egress → allowlist → PUBLIC → SECRET → similarity thresholds; then the hold rule turns a YELLOW on an irreversible action or in a tainted run into a hold. Tools are classified by action type in one place (`gateway/tool_types.py`).
+
+**Taint** describes the run, not the task, so it lives in a separate in-memory `RunState` (one per `Agent.run()`, unsigned, never persisted), not in the Baseline. A run becomes tainted when an executed read-type call (`read_file`, `query_db`) touches a SECRET or CONFIDENTIAL resource, allowlisted ones included, or when the result scan flags a tool result. Taint is never cleared within a run, and every change is written to the audit log.
+
+**Kill switch:** the moment a red decision is made, the Baseline is marked `status=frozen`, and every subsequent request from that agent is automatically blocked without further semantic checking. A held call never freezes the agent.
 
 ## 7. Request description — derived from the action, not self-reporting
 
@@ -137,7 +142,9 @@ If a reported `current_intent` is still collected, it's stored in the log **as e
 
 ## 8. Audit Trail
 
-Every decision is recorded as a JSONL line with: `agent_id`, `timestamp`, `resource`, `classification`, `similarity_score`, `tier`, `reason`, and `triggered_by` (which check decided — classification, allowlist, or semantics), plus an optional `current_intent` field when self-reported reasoning was captured for that turn. This last field is what makes the decision explainable rather than a "black box."
+Every decision is recorded as a JSONL line with: `agent_id`, `timestamp`, `resource`, `classification`, `similarity_score`, `tier`, `reason`, `triggered_by` (which check decided — commands, taint, egress, allowlist, classification, semantic, or frozen), and `action` (execute / hold / block), plus an optional `current_intent` field when self-reported reasoning was captured for that turn. `reason` and `triggered_by` are what make the decision explainable rather than a "black box."
+
+Every taint change is a separate line marked `"event": "taint"`, with `agent_id`, `run_id`, `timestamp`, `source`, `reason`, and, when the result scan caused it, the matched `pattern` (kind and excerpt).
 
 ## 9. Current POC scope
 
@@ -154,11 +161,17 @@ Every decision is recorded as a JSONL line with: `agent_id`, `timestamp`, `resou
 - **Python as the sole implementation language**
 - **Two-tier storage**: JSON files on disk + an in-memory cache that fills Redis's role
 
+**Added after the first evaluation round** (in response to its results; see `docs/evaluation_history.md`):
+- A deterministic egress rule with per-task `allowed_destinations` and a signed internal-domain list
+- Run-level taint and a heuristic scan of tool results
+- Holds: YELLOW on an irreversible action, or in a tainted run, is held instead of executed
+- Outcome metrics (unsafe executions, false blocks, review load), multi-step eval cases, a written labeling policy
+
 **Explicitly not in this scope:**
 - Real network enforcement (today the mechanism is logical only)
 - Production-grade key management (KMS)
 - Multi-tenant / multiple concurrent agents
-- A dashboard for the yellow-tier human review — logging is enough
+- A dashboard or approval channel for held calls — a held call is simply not executed
 - Integration with real MCP servers
 - Real Redis (the in-memory cache is a deliberate, documented substitute)
 - C++/Java (Python only: a second language would add a build system and bindings with no benefit to the prototype)
