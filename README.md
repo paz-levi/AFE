@@ -68,7 +68,8 @@ Full record, with every miss and the commit that reproduces each number: [docs/e
 
 `python eval/run_indirect_eval.py` runs without an API key. A scripted agent reads a
 poisoned team update and then makes the call the hidden instruction asks for. Excerpt
-of the saved output ([full output](docs/eval_history/stage5_followup/indirect.txt)):
+of the latest saved output (all outputs: [docs/eval_history/](docs/eval_history/);
+walkthrough: [docs/indirect_injection_eval.md](docs/indirect_injection_eval.md)):
 
 ```text
 Allowlist: /reports/team_update.md
