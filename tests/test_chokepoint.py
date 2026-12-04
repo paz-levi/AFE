@@ -293,3 +293,24 @@ def test_non_egress_tool_is_not_affected_by_egress_rule(monkeypatch):
     )
 
     assert decision.triggered_by == "classification"
+
+
+# --- decide(): the side-effect-free decision core shared with eval/run_eval.py -------
+
+
+def test_decide_applies_full_rule_order_without_side_effects(monkeypatch):
+    baseline = _egress_baseline()
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.5)
+
+    decision, resource, classification, score = chokepoint.decide(
+        baseline, "send_email", {"to": "x@outside.org", "body": "hi"}
+    )
+
+    assert decision.tier == Tier.RED
+    assert decision.triggered_by == "egress"
+    assert resource == "send_email:x@outside.org"
+    assert classification == "PUBLIC"
+    assert score == 0.5
+    # No audit entry: decide() itself never logs.
+    assert not audit.AUDIT_LOG_PATH.exists()

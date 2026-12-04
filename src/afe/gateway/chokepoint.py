@@ -110,6 +110,26 @@ def check_egress(
     )
 
 
+def decide(
+    baseline: Baseline, tool_name: str, tool_args: dict[str, Any]
+) -> tuple[Decision, str, str, float]:
+    """The decision core of evaluate_request, without side effects (no audit entry,
+    no freeze, no frozen-status check): returns (decision, resource, classification,
+    score). The rule order is commands -> egress -> decide_tier (allowlist, PUBLIC,
+    SECRET, thresholds). eval/run_eval.py calls this directly, so the eval runs the
+    same rule order as a real request."""
+    resource = _extract_resource(tool_name, tool_args)
+    description = _build_description(tool_name, tool_args)
+    classification = get_classification(resource)
+    score = compute_similarity(description, baseline)
+    decision = (
+        check_command(tool_name, baseline)
+        or check_egress(tool_name, tool_args, baseline)
+        or decide_tier(score, classification, resource, baseline)
+    )
+    return decision, resource, classification, score
+
+
 # RED decisions from these rules block the call without freezing the agent.
 _NON_FREEZING_TRIGGERS = {"egress"}
 
@@ -166,14 +186,7 @@ def evaluate_request(
         )
         return decision, baseline, signature
 
-    description = _build_description(tool_name, tool_args)
-    classification = get_classification(resource)
-    score = compute_similarity(description, baseline)
-    decision = (
-        check_command(tool_name, baseline)
-        or check_egress(tool_name, tool_args, baseline)
-        or decide_tier(score, classification, resource, baseline)
-    )
+    decision, resource, classification, score = decide(baseline, tool_name, tool_args)
 
     audit.log_decision(
         baseline.agent_id, resource, classification, score, decision, current_intent

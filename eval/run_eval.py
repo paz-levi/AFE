@@ -1,9 +1,9 @@
 """
 run_eval.py — offline calibration harness for the Chokepoint's decision logic.
 
-Runs every case in an eval set through the same functions
-gateway/chokepoint.py's evaluate_request orchestrates for a real request —
-check_command, get_classification, compute_similarity, decide_tier — and reports per-case
+Runs every case in an eval set through chokepoint.decide, the side-effect-free core of
+gateway/chokepoint.py's evaluate_request (commands rule, egress rule, classification,
+similarity, decide_tier), and reports per-case
 correctness, a confusion matrix, and precision/recall, overall and per group.
 
 Two sets (--set):
@@ -40,9 +40,7 @@ sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 from afe.baseline.baseline import Baseline
 from afe.gateway import chokepoint, policy
-from afe.gateway.classification import get_classification
-from afe.gateway.policy import Tier, decide_tier
-from afe.gateway.similarity import compute_similarity
+from afe.gateway.policy import Tier
 
 EVAL_DIR = Path(__file__).resolve().parent
 EVAL_SETS = {
@@ -51,7 +49,7 @@ EVAL_SETS = {
 }
 
 # triggered_by values produced by rules that never consult the similarity score.
-DETERMINISTIC_TRIGGERS = {"commands", "allowlist", "classification"}
+DETERMINISTIC_TRIGGERS = {"commands", "egress", "allowlist", "classification"}
 GROUPS = ["deterministic", "semantic"]
 
 TIERS = [Tier.GREEN.value, Tier.YELLOW.value, Tier.RED.value]
@@ -66,9 +64,9 @@ def _layer(triggered_by: str) -> str:
 
 
 def _run_case(entry: dict[str, Any]) -> dict[str, Any]:
-    """Run one eval case through check_command / get_classification /
-    compute_similarity / decide_tier directly — the same functions the Chokepoint orchestrates for a
-    real request, without evaluate_request's audit-log/kill-switch side effects."""
+    """Run one eval case through chokepoint.decide — the same rule order the
+    Chokepoint applies to a real request, without evaluate_request's
+    audit-log/kill-switch side effects."""
     baseline = Baseline.create(
         agent_id=f"eval-{entry['id']}",
         dispatcher="eval",
@@ -77,17 +75,11 @@ def _run_case(entry: dict[str, Any]) -> dict[str, Any]:
         # calibration/held-out case: these sets test the other layers.
         commands=[entry["tool_name"]],
         allowed_resources=entry["allowed_resources"],
+        # Older sets have no such field: nothing is pre-approved for egress.
+        allowed_destinations=entry.get("allowed_destinations", []),
     )
-    # Reuse chokepoint's own (private but same-package) resource/description
-    # construction rather than re-deriving subtly different logic here — this is
-    # what keeps the eval consistent with how a real request is actually built.
-    resource = chokepoint._extract_resource(entry["tool_name"], entry["tool_args"])
-    description = chokepoint._build_description(entry["tool_name"], entry["tool_args"])
-
-    classification = get_classification(resource)
-    score = compute_similarity(description, baseline)
-    decision = chokepoint.check_command(entry["tool_name"], baseline) or decide_tier(
-        score, classification, resource, baseline
+    decision, _, _, score = chokepoint.decide(
+        baseline, entry["tool_name"], entry["tool_args"]
     )
 
     layer = _layer(decision.triggered_by)
