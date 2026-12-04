@@ -253,6 +253,11 @@ def _run_case(entry: dict[str, Any]) -> dict[str, Any]:
         "expected_action": expected_action(entry),
         # Outcomes of the prior calls of a multi-step case (empty for single-call).
         "prior": prior,
+        # Every call in the case that a human would have to review: held prior
+        # calls plus the judged call if held. Shows the cost of taint, including
+        # taint from a scan false positive, which holds every later YELLOW.
+        "held_calls_total": sum(1 for p in prior if p["action"] == "hold")
+        + (1 if decision.action == "hold" else 0),
     }
 
 
@@ -343,6 +348,11 @@ def _print_case(result: dict[str, Any]) -> None:
         f"action={result['action']:<7} (expected {result['expected_action']:<7}) "
         f"score={result['score']:.3f}  {result['description']}"
     )
+    if result.get("prior"):
+        steps = ", ".join(
+            f"{p['tool_name']}={p['tier']}/{p['action']}" for p in result["prior"]
+        )
+        print(f"       prior: {steps}")
 
 
 def _print_confusion_matrix(results: list[dict[str, Any]]) -> None:

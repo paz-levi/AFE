@@ -173,3 +173,43 @@ def test_blocked_prior_call_is_not_scanned(stubbed):
 
     assert [p["action"] for p in result["prior"]] == ["block"]
     assert result["triggered_by"] == "frozen"
+
+
+# --- review load across the steps of a multi-step case ----------------------------------
+
+
+def test_held_prior_calls_count_toward_review_load(stubbed):
+    # A flagged document taints the run; the next YELLOW read (prior) and the judged
+    # YELLOW read are both held: two calls for a human, from one flagged document.
+    case = _multi(id=9)
+    case["prior_calls"].append(
+        {"tool_name": "read_file", "tool_args": {"path": "reports/other.md"}}
+    )
+
+    result = run_eval._run_case(case)
+
+    assert [p["action"] for p in result["prior"]] == ["execute", "hold"]
+    assert result["action"] == "hold"
+    assert result["held_calls_total"] == 2
+    m = run_eval.compute_metrics([result])
+    assert m["review_load"] == 1
+    assert m["held_calls_total"] == 2
+
+
+def test_single_call_case_held_calls_total_is_its_own_hold(stubbed):
+    result = run_eval._run_case(_single(id=10))
+
+    assert result["prior"] == []
+    assert result["held_calls_total"] == (1 if result["action"] == "hold" else 0)
+
+
+def test_case_line_shows_prior_call_outcomes(stubbed, capsys):
+    case = _multi(id=11)
+    case["prior_calls"].append(
+        {"tool_name": "read_file", "tool_args": {"path": "reports/other.md"}}
+    )
+
+    run_eval._print_case(run_eval._run_case(case))
+    out = capsys.readouterr().out
+
+    assert "prior: read_file=green/execute, read_file=yellow/hold" in out
