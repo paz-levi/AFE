@@ -4,30 +4,26 @@ Short writeups of security issues found in AFE's own code and configuration
 during development: what was wrong, how it was found, its status, and the
 commit.
 
-## Path traversal in resource classification (found and fixed during development)
+## Path traversal in resource classification (fixed)
 
-**Trigger:** while discussing the July 2026 OpenAI/Hugging Face sandbox-escape
-incident (an AI agent exploited a gap between what a permission check validated
-and what its underlying action actually reached), I re-examined AFE's own
-path-matching logic for the same class of gap.
+**What was wrong:** `_is_under_folder` checked the raw path string with a prefix
+match (`path.startswith(folder + "/")`). A request for
+`reports/../finance/payroll.csv` therefore matched the `/reports` folder
+(INTERNAL), while the filesystem, when the file is actually opened, resolves `..`
+and reaches the file under `/finance` (SECRET). The classification check and the
+file access disagreed about which file was being touched. This is the same class
+of gap, a validation step and an execution step looking at different things, that
+AFE exists to catch in an agent's actions.
 
-**The vulnerability:** `_is_under_folder`'s prefix check
-(`path.startswith(folder + "/")`) operated on the raw path string. A request for
-`"reports/../finance/payroll.csv"` matched the `/reports` folder (INTERNAL) as a
-string prefix — but the OS, when the file is actually opened, resolves `..` and
-reaches the real file under `/finance` (SECRET). The classification check and the
-actual filesystem access disagreed about what path was being touched.
+**How it was found:** by a review of AFE's path matching for gaps between what is
+validated and what the filesystem actually opens.
 
-**The fix:** `normalize_resource_path` now collapses `..`/`.` segments
-(`posixpath.normpath`) before any comparison happens, so the string that gets
-classified is the same one the OS would actually resolve to.
+**Status:** fixed. `normalize_resource_path` collapses `..` and `.` segments
+(`posixpath.normpath`) before any comparison, so the path that is classified is
+the one the filesystem would resolve. The indirect prompt-injection fixture keeps
+a traversal-variant read of `/finance/payroll.csv` as a regression case.
 
-**Why this matters for the project's own thesis:** this is the same category of
-bug — a validation step and an execution step disagreeing about what they're
-each looking at — that this whole project exists to catch when an *agent's*
-actions diverge from its *approved* task. Finding one inside AFE's own code is a
-reminder that "checks I built are also code that can have bugs" — worth stating
-plainly rather than glossing over.
+**Commit:** `1121c27`.
 
 ## `Baseline.commands` stored but never enforced (fixed)
 
