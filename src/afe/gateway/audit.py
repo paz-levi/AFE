@@ -7,6 +7,9 @@ decided: classification, allowlist, or semantics) — so every decision is expla
 investigable after the fact, not a black box (docs/concept.md §8). Optionally also
 records current_intent, the agent's self-reported reasoning for the turn, purely as
 evidence for a human reviewer — never as input to any decision logic (docs/concept.md §7).
+
+Also appends one line per taint change of an agent run (log_taint, event="taint"), so
+the audit log records why a run's later egress calls were blocked.
 """
 
 from __future__ import annotations
@@ -55,5 +58,21 @@ def log_decision(
     }
     if current_intent is not None:
         entry["current_intent"] = current_intent
+    with open(AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
+        f.write(json.dumps(entry) + "\n")
+
+
+def log_taint(agent_id: str, run_id: str, source: str, reason: str) -> None:
+    """Append one JSONL line recording that run `run_id` of `agent_id` became (or,
+    if already tainted, stayed) tainted because of `source`. Marked event="taint" so
+    it is distinguishable from decision entries."""
+    entry = {
+        "event": "taint",
+        "agent_id": agent_id,
+        "run_id": run_id,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "source": source,
+        "reason": reason,
+    }
     with open(AUDIT_LOG_PATH, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry) + "\n")
