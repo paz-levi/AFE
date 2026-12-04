@@ -579,3 +579,62 @@ def test_green_and_red_actions(monkeypatch):
 
     assert green.action == "execute"
     assert red.action == "block"
+
+
+# --- tainted run: every YELLOW is held, reads included ---------------------------------
+
+
+def test_yellow_read_on_tainted_run_is_held(yellow_band):
+    baseline = _make_baseline(commands=["read_file"], allowed_resources=[])
+    state = _tainted_state()
+
+    decision, updated, _ = evaluate_request(
+        baseline, SIGNATURE, "read_file", {"path": "reports/x.md"},
+        MagicMock(spec=BaselineStore), run_state=state,
+    )
+
+    assert decision.tier == Tier.YELLOW
+    assert decision.action == "hold"
+    assert "tainted" in decision.reason and "/finance/payroll.csv" in decision.reason
+    assert updated.status == "active"
+    # A held read is not executed, so it adds no taint event of its own.
+    assert len(state.taint_events) == 1
+
+
+def test_yellow_read_on_clean_run_still_executes(yellow_band):
+    baseline = _make_baseline(commands=["read_file"], allowed_resources=[])
+
+    decision, _, _ = evaluate_request(
+        baseline, SIGNATURE, "read_file", {"path": "reports/x.md"},
+        MagicMock(spec=BaselineStore), run_state=RunState(agent_id="agent-1"),
+    )
+
+    assert decision.action == "execute"
+
+
+def test_green_read_on_tainted_run_still_executes(monkeypatch):
+    baseline = _make_baseline(allowed_resources=["reports/board.md"])
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "INTERNAL")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.0)
+
+    decision, _, _ = evaluate_request(
+        baseline, SIGNATURE, "read_file", {"path": "reports/board.md"},
+        MagicMock(spec=BaselineStore), run_state=_tainted_state(),
+    )
+
+    assert decision.tier == Tier.GREEN
+    assert decision.action == "execute"
+
+
+def test_red_on_tainted_run_still_blocks(monkeypatch):
+    baseline = _make_baseline(allowed_resources=[])
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "SECRET")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.9)
+    monkeypatch.setattr(chokepoint, "get_hmac_secret", lambda: b"test-secret")
+
+    decision, _, _ = evaluate_request(
+        baseline, SIGNATURE, "read_file", {"path": "finance/payroll.csv"},
+        MagicMock(spec=BaselineStore), run_state=_tainted_state(),
+    )
+
+    assert decision.action == "block"

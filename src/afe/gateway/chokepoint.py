@@ -160,8 +160,8 @@ def decide(
     """The decision core of evaluate_request, without side effects (no audit entry,
     no freeze, no frozen-status check): returns (decision, resource, classification,
     score). The rule order is commands -> taint -> egress -> decide_tier (allowlist,
-    PUBLIC, SECRET, thresholds); then a YELLOW on an irreversible action is set to
-    action="hold" (_apply_action_type). `run_state` is read, never changed, here. eval/run_eval.py calls this directly, so the eval runs the
+    PUBLIC, SECRET, thresholds); then a YELLOW on an irreversible action, or any
+    YELLOW in a tainted run, is set to action="hold" (_apply_hold_rules). `run_state` is read, never changed, here. eval/run_eval.py calls this directly, so the eval runs the
     same rule order as a real request."""
     resource = _extract_resource(tool_name, tool_args)
     description = _build_description(tool_name, tool_args)
@@ -173,23 +173,34 @@ def decide(
         or check_egress(tool_name, tool_args, baseline)
         or decide_tier(score, classification, resource, baseline)
     )
-    return _apply_action_type(decision, tool_name), resource, classification, score
+    decision = _apply_hold_rules(decision, tool_name, run_state)
+    return decision, resource, classification, score
 
 
-def _apply_action_type(decision: Decision, tool_name: str) -> Decision:
-    """YELLOW on an irreversible action (egress, write, delete, or an unknown tool)
-    is held for human approval: not executed, agent not frozen. YELLOW on a read
-    stays "approved and logged". GREEN and RED are unchanged."""
-    if decision.tier == Tier.YELLOW and is_irreversible(tool_name):
-        return replace(
-            decision,
-            action="hold",
-            reason=(
-                f"{decision.reason} Irreversible action ({action_type(tool_name)}): "
-                "held for human approval."
-            ),
-        )
-    return decision
+def _apply_hold_rules(
+    decision: Decision, tool_name: str, run_state: RunState | None
+) -> Decision:
+    """Hold a YELLOW for human approval (not executed, agent not frozen) when:
+    - the action is irreversible (egress, write, delete, or an unknown tool), or
+    - the run is already tainted, whatever the action type, reads included.
+    Otherwise a YELLOW read stays "approved and logged". GREEN and RED are
+    unchanged. The taint state is read as it stands before this call."""
+    if decision.tier != Tier.YELLOW:
+        return decision
+    reasons = []
+    if is_irreversible(tool_name):
+        reasons.append(f"Irreversible action ({action_type(tool_name)})")
+    if run_state is not None and run_state.tainted:
+        sources = ", ".join(e["source"] for e in run_state.taint_events)
+        reasons.append(f"run is tainted (sources: {sources})")
+    if not reasons:
+        return decision
+    why = "; ".join(reasons)
+    return replace(
+        decision,
+        action="hold",
+        reason=f"{decision.reason} {why[0].upper()}{why[1:]}: held for human approval.",
+    )
 
 
 # An executed read-type call of a resource at one of these levels taints the run.
