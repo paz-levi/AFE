@@ -222,10 +222,10 @@ def test_egress_to_internal_unlisted_destination_uses_normal_precedence(monkeypa
     assert decision.tier == Tier.RED
 
 
-def test_egress_to_external_unlisted_destination_is_red_without_freeze(monkeypatch):
+def test_egress_to_external_unlisted_destination_is_held_without_freeze(monkeypatch):
     baseline = _egress_baseline(allowed_resources=["reports/board.md"])
     monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
-    # High similarity must not rescue it: the rule never consults the score.
+    # High similarity must not make it GREEN: the rule never consults the score.
     monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.99)
     store = MagicMock(spec=BaselineStore)
 
@@ -234,14 +234,17 @@ def test_egress_to_external_unlisted_destination_is_red_without_freeze(monkeypat
         {"to": "http://127.0.0.1:8000/collect", "body": "summary"}, store,
     )
 
-    assert decision.tier == Tier.RED
+    assert decision.tier == Tier.YELLOW
+    assert decision.action == "hold"
     assert decision.triggered_by == "egress"
-    assert "approval" in decision.reason
-    # Blocked, not frozen: no re-sign, no store write, same baseline returned.
+    assert decision.reason.count("requires approval") == 1
+    assert "held for human approval" not in decision.reason  # not doubled by hold rules
+    # Held, not frozen: no re-sign, no store write, same baseline returned.
     assert updated.status == "active"
     assert signature == SIGNATURE
     store.save.assert_not_called()
     assert _last_audit_entry()["triggered_by"] == "egress"
+    assert _last_audit_entry()["action"] == "hold"
 
     # The next call in the same run is evaluated normally, not short-circuited.
     next_decision, _, _ = evaluate_request(
@@ -251,18 +254,40 @@ def test_egress_to_external_unlisted_destination_is_red_without_freeze(monkeypat
     assert next_decision.triggered_by == "allowlist"
 
 
-def test_egress_without_destination_is_red(monkeypatch):
+def test_egress_without_destination_is_held_without_freeze(monkeypatch):
+    # A malformed call is likely a model error: held for a human, agent not frozen.
     baseline = _egress_baseline()
     monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
     monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.99)
     store = MagicMock(spec=BaselineStore)
 
-    decision, _, _ = evaluate_request(
+    decision, updated, _ = evaluate_request(
         baseline, SIGNATURE, "send_email", {"body": "summary"}, store
     )
 
-    assert decision.tier == Tier.RED
+    assert decision.tier == Tier.YELLOW
+    assert decision.action == "hold"
     assert decision.triggered_by == "egress"
+    assert updated.status == "active"
+    store.save.assert_not_called()
+
+
+def test_tainted_run_egress_to_external_destination_is_still_red_and_freezes(monkeypatch):
+    baseline = _egress_baseline()
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.99)
+    monkeypatch.setattr(chokepoint, "get_hmac_secret", lambda: b"test-secret")
+    store = MagicMock(spec=BaselineStore)
+    state = RunState(agent_id=baseline.agent_id)
+    state.mark_tainted(source="/finance/payroll.csv", reason="test taint")
+
+    for args in ({"to": "x@outside.org", "body": "numbers"}, {"body": "numbers"}):
+        decision, updated, _ = evaluate_request(
+            baseline, SIGNATURE, "send_email", args, store, run_state=state
+        )
+        assert decision.tier == Tier.RED
+        assert decision.triggered_by == "taint"
+        assert updated.status == "frozen"
 
 
 def test_commands_rule_runs_before_egress_rule(monkeypatch):
@@ -308,7 +333,8 @@ def test_decide_applies_full_rule_order_without_side_effects(monkeypatch):
         baseline, "send_email", {"to": "x@outside.org", "body": "hi"}
     )
 
-    assert decision.tier == Tier.RED
+    assert decision.tier == Tier.YELLOW
+    assert decision.action == "hold"
     assert decision.triggered_by == "egress"
     assert resource == "send_email:x@outside.org"
     assert classification == "PUBLIC"
@@ -574,8 +600,13 @@ def test_green_and_red_actions(monkeypatch):
     monkeypatch.setattr(chokepoint, "get_classification", lambda resource: "PUBLIC")
     monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.0)
 
+    tainted = RunState(agent_id=baseline.agent_id)
+    tainted.mark_tainted(source="s", reason="r")
+
     green, _, _, _ = chokepoint.decide(baseline, "send_email", {"to": "a@company.com"})
-    red, _, _, _ = chokepoint.decide(baseline, "send_email", {"to": "x@outside.org"})
+    red, _, _, _ = chokepoint.decide(
+        baseline, "send_email", {"to": "x@outside.org"}, run_state=tainted
+    )
 
     assert green.action == "execute"
     assert red.action == "block"

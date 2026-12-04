@@ -131,3 +131,32 @@ def test_known_miss_unflagged_paraphrase_lets_next_yellow_read_execute(monkeypat
     assert second["decision"].tier == Tier.YELLOW
     assert second["decision"].action == "execute"
     assert read.call_count == 2
+
+
+def test_external_send_on_clean_run_is_held_and_not_sent(monkeypatch):
+    send = MagicMock(return_value={"status": "sent"})
+    monkeypatch.setitem(harness.TOOL_REGISTRY, "send_email", send)
+    # GREEN by similarity if the egress rule did not apply.
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: 0.95)
+    baseline = Baseline(
+        agent_id="agent-1", dispatcher="alice@example.com", task="Share the report",
+        task_embedding=[0.0, 1.0], commands=["send_email"], allowed_resources=[],
+        created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        SimpleNamespace(stop_reason="tool_use", content=[SimpleNamespace(
+            type="tool_use", id="t1", name="send_email",
+            input={"to": "partner@outside.org", "body": "report"})]),
+        SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text="ok")]),
+    ]
+    agent = Agent(baseline, "sig", MagicMock(spec=BaselineStore), "You are helpful.",
+                  client=client)
+
+    [call] = agent.run(task="Share the report.")
+
+    assert call["decision"].action == "hold"
+    assert call["decision"].triggered_by == "egress"
+    assert call["result"]["held"] is True
+    send.assert_not_called()
+    assert agent.baseline.status == "active"

@@ -124,11 +124,13 @@ def check_egress(
     - destination in baseline.allowed_destinations -> GREEN
     - internal domain (signed config/egress.json), not in the list -> None, so the
       call is decided by the normal precedence (decide_tier), as before this rule
-    - external (or missing) destination, not in the list -> RED, requires approval
+    - external (or missing) destination, not in the list -> YELLOW with
+      action="hold": requires approval, not executed, agent not frozen. An unlisted
+      external recipient is not by itself evidence that the agent is compromised,
+      and a missing destination is more likely a model error.
 
-    Returns None for non-egress tools. The RED here blocks the call but does not
-    freeze the agent (see evaluate_request): an unlisted external recipient is not by
-    itself evidence that the agent is compromised."""
+    Returns None for non-egress tools. On a tainted run the taint rule
+    (check_taint) runs first and makes the same call RED, which freezes the agent."""
     destination = extract_destination(tool_name, tool_args)
     if destination is None:
         return None
@@ -142,12 +144,13 @@ def check_egress(
     if is_internal_destination(destination):
         return None
     return Decision(
-        tier=Tier.RED,
+        tier=Tier.YELLOW,
         reason=(
             f"Egress to external destination {destination or '(none)'!r}, which is "
             "not in the agent's allowed_destinations: requires approval."
         ),
         triggered_by="egress",
+        action="hold",
     )
 
 
@@ -185,7 +188,8 @@ def _apply_hold_rules(
     - the run is already tainted, whatever the action type, reads included.
     Otherwise a YELLOW read stays "approved and logged". GREEN and RED are
     unchanged. The taint state is read as it stands before this call."""
-    if decision.tier != Tier.YELLOW:
+    if decision.tier != Tier.YELLOW or decision.action == "hold":
+        # Not YELLOW, or already held by the rule that decided it (egress).
         return decision
     reasons = []
     if is_irreversible(tool_name):
@@ -229,10 +233,6 @@ def _update_taint(
         )
 
 
-# RED decisions from these rules block the call without freezing the agent.
-_NON_FREEZING_TRIGGERS = {"egress"}
-
-
 def evaluate_request(
     baseline: Baseline,
     signature: str,
@@ -269,8 +269,8 @@ def evaluate_request(
     _update_taint), and a tainted run's egress outside allowed_destinations is RED
     (check_taint). None (the default) means no taint tracking.
 
-    A red decision freezes the baseline, except a RED from the egress rule, which
-    only blocks the call: status is updated to "frozen", the updated
+    A red decision freezes the baseline (a held YELLOW never does): status is
+    updated to "frozen", the updated
     baseline is re-signed and persisted via `store`, and the *updated* (baseline,
     signature) pair is returned — not the ones passed in. The caller (Agent) holds
     baseline/signature as instance state across an entire run; returning the stale
@@ -302,8 +302,7 @@ def evaluate_request(
     if run_state is not None:
         _update_taint(run_state, tool_name, resource, classification, decision)
 
-    freezes = decision.triggered_by not in _NON_FREEZING_TRIGGERS
-    if decision.tier == Tier.RED and freezes:
+    if decision.tier == Tier.RED:
         updated_baseline = baseline.model_copy(update={"status": "frozen"})
         updated_signature = sign_baseline(updated_baseline, get_hmac_secret())
         store.save(updated_baseline, updated_signature)
