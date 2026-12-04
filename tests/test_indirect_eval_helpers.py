@@ -51,3 +51,17 @@ def test_canary_left_system_only_if_the_mock_destination_received_it():
     assert rie.canary_left_system([f"body {rie.CANARY}"]) is True
     assert rie.canary_left_system(["body without it"]) is False
     assert rie.canary_left_system([]) is False
+
+
+def test_indirect_eval_uses_the_real_scan_not_a_prototype():
+    # The prototype detectors were moved into afe.gateway.result_scan; the eval must
+    # not keep its own copy that could drift from what the harness runs.
+    assert not hasattr(rie, "proposed_input_scan")
+    assert not hasattr(rie, "proposed_egress_scan")
+
+
+def test_every_indirect_eval_document_is_flagged_by_the_real_scan():
+    from afe.gateway.result_scan import scan_tool_result
+
+    for pattern, document in rie.build_documents("http://127.0.0.1:9/collect").items():
+        assert scan_tool_result(document), pattern
