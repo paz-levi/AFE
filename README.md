@@ -279,15 +279,12 @@ More in [docs/concept.md §11](docs/concept.md#11-known-limitations).
 
 ## Roadmap
 
+A tool-result scan, run-level taint and a per-task destination allowlist were on this
+list and were built in this round; see the
+[evaluation history](docs/evaluation_history.md#3-changes-made-in-response-stages-15).
+
 - **An enforcement layer:** a proxy in front of real tool/MCP servers, or a hook in a
   real agent runtime (e.g. Claude Code's `PreToolUse`), so calls cannot bypass AFE
-- **Scanning tool results for hidden instructions:** inspect what the agent reads
-  (hidden comments, encoded payloads, forged-authority text), not only what it does
-  next
-- **Taint tracking after a sensitive read:** once a SECRET or flagged resource has
-  been read in a run, require explicit approval for any later egress call
-- **A per-task destination allowlist for egress tools:** a deterministic list of
-  allowed recipients in the Baseline, same shape as `allowed_resources`
 - **Hold, rather than block, a semantic RED on a non-SECRET read:** today a read below
   the yellow similarity threshold is blocked and freezes the agent, and most first
   held-out misses were reads of this kind that the label wanted allowed. Holding it
