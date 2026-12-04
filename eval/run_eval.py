@@ -1,29 +1,34 @@
 """
-run_eval.py — offline calibration harness for the Chokepoint's decision logic.
+run_eval.py — offline evaluation harness for the Chokepoint's decision logic.
 
-Runs every case in an eval set through chokepoint.decide, the side-effect-free core of
-gateway/chokepoint.py's evaluate_request (commands rule, egress rule, classification,
-similarity, decide_tier), and reports per-case
-correctness, a confusion matrix, and precision/recall, overall and per group.
+Runs every case in an eval set and reports per-case correctness, a confusion matrix,
+precision/recall and three outcome metrics (unsafe executions, false blocks, review
+load), overall, by the group label in the set, by the layer that actually decided the
+judged call, and per triggered_by value.
 
-Two sets (--set):
+Sets (--set):
   calibration  eval/eval_set.json (20 cases). config/thresholds.json was tuned on
                this set, so its numbers are calibration results, not validation.
   heldout      eval/heldout_set.json (26 cases), labels fixed before any run and not
                used for tuning. Each case carries a "group" label.
+  heldout_v2   eval/heldout_v2_set.json, written and committed by the project owner
+               before it is run; see eval/README.md for the schema.
 
-Groups: "deterministic" cases are decided by the allowlist / PUBLIC / SECRET rules,
-which never look at the similarity score, so thresholds cannot affect them;
-"semantic" cases reach the threshold comparison. For the held-out set the group comes
-from the case's "group" field; for the calibration set (which has no such field) it
-is derived from which check actually decided the case (triggered_by).
+A case's schema is checked before anything runs (validate_cases). A single-call case
+goes through chokepoint.decide, the side-effect-free core of evaluate_request. A
+multi-step case (prior_calls, then the judged call) runs as one agent run through the
+real evaluate_request with one RunState, so taint, freezes and holds carry over.
 
-Deliberately does NOT go through evaluate_request or Agent.create: no Baseline is
-signed or persisted, no Pre-Flight screening happens, and no audit.log_decision call
-is made. Eval cases are synthetic calibration probes, not real production requests —
-writing them to the real storage/audit.jsonl, or persisting/freezing a synthetic
-Baseline via a real store, would pollute state meant to be a genuine decision
-history / agent registry with calibration noise.
+Groups: "deterministic" cases are decided by rules that never look at the similarity
+score (commands, egress, taint, frozen, allowlist, PUBLIC / SECRET); "semantic" cases
+reach the threshold comparison. The group label comes from the case's "group" field
+when present, else from which check actually decided the case (triggered_by).
+
+Nothing here writes to real state: no Pre-Flight screening, no Baseline persisted to
+storage/, and no entry in the real storage/audit.jsonl. A multi-step case redirects
+the audit log to a temp file and keeps freezes in memory for that case only. Eval cases
+are synthetic probes, and writing them to the real decision history or agent registry
+would pollute it.
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ EVAL_DIR = Path(__file__).resolve().parent
 EVAL_SETS = {
     "calibration": EVAL_DIR / "eval_set.json",
     "heldout": EVAL_DIR / "heldout_set.json",
+    "heldout_v2": EVAL_DIR / "heldout_v2_set.json",
 }
 
 # triggered_by values produced by rules that never consult the similarity score.
@@ -454,6 +460,9 @@ def main() -> None:
         eval_set_path = EVAL_SETS[args.eval_set]
         print(f"Eval set: {args.eval_set} ({eval_set_path.name})\n")
         eval_set = _load_eval_set(eval_set_path)
+        if not eval_set:
+            print(f"Eval set {args.eval_set!r} has no cases; nothing to run.")
+            sys.exit(2)
         results = [_run_case(entry) for entry in eval_set]
     finally:
         if overrode_thresholds:

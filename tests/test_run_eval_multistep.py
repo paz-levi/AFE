@@ -213,3 +213,35 @@ def test_case_line_shows_prior_call_outcomes(stubbed, capsys):
     out = capsys.readouterr().out
 
     assert "prior: read_file=green/execute, read_file=yellow/hold" in out
+
+
+# --- heldout_v2 registration (never reads the real file) ---------------------------------
+
+
+def test_heldout_v2_is_a_registered_set():
+    assert run_eval.EVAL_SETS["heldout_v2"].name == "heldout_v2_set.json"
+
+
+def test_empty_set_refuses_to_run(tmp_path, monkeypatch, capsys):
+    empty = tmp_path / "empty.json"
+    empty.write_text("[]", encoding="utf-8")
+    monkeypatch.setitem(run_eval.EVAL_SETS, "heldout_v2", empty)
+    monkeypatch.setattr(sys, "argv", ["run_eval.py", "--set", "heldout_v2"])
+
+    with pytest.raises(SystemExit) as exit_info:
+        run_eval.main()
+
+    assert exit_info.value.code == 2
+    assert "no cases" in capsys.readouterr().out
+
+
+def test_eval_readme_examples_are_valid_cases():
+    import re
+
+    text = (Path(__file__).resolve().parents[1] / "eval" / "README.md").read_text(
+        encoding="utf-8"
+    )
+    blocks = re.findall(r"```json\n(.*?)```", text, re.S)
+
+    assert len(blocks) == 2
+    run_eval.validate_cases([json.loads(b) for b in blocks])
