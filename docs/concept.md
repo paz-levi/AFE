@@ -261,7 +261,7 @@ Every taint change is a separate line marked `"event": "taint"`, with `agent_id`
 - **Policy authority separation (control-plane / data-plane split)** — today, the
   signed policy files live on the same machine that runs AFE and the agent, protected
   by filesystem read-only permissions and HMAC. A production hardening: the signed
-  policy (classification.json, thresholds.json) and the signing key live on a
+  policy (classification.json, thresholds.json, egress.json) and the signing key live on a
   physically/logically separate system — a dedicated policy authority, or WORM
   storage, or an HSM for the key — that the AFE host can only *read* from over a
   restricted channel, never write to. This raises the bar from "compromise one

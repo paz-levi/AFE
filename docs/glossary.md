@@ -101,7 +101,7 @@ Graduated decision-making (green/yellow/red) instead of a binary allow/block swi
 Principle: when something is unclear or undefined, the system leans toward **blocking**, not approving. The opposite is fail-open — dangerous, because a system failure automatically becomes an approval.
 
 **Risk-based Access Control**
-An approach where the level of checking/threshold varies with the risk of the resource — not every request is checked to the same degree. In your case: the higher the classification, the stricter the threshold for approval.
+An approach where the level of checking/threshold varies with the risk of the resource — not every request is checked to the same degree. In AFE the intent is that a higher classification gets a stricter threshold (SECRET always requires the allowlist). The calibrated similarity thresholds do not follow that intent: CONFIDENTIAL's are lower than INTERNAL's (see docs/concept.md §5.3).
 
 **Data Classification / Sensitivity Labeling**
 Tagging resources by sensitivity level (Public/Internal/Confidential/Secret). Exists in every large organization (e.g. Microsoft Purview) precisely to focus security effort on what actually matters.
@@ -150,7 +150,7 @@ A fast in-memory key-value store, commonly used in industry as a caching layer b
 Running software/a model **inside** the organization's own infrastructure, as opposed to a Cloud API that runs at an external provider. The word "premise" means "the grounds/site" — i.e., "inside your own site," not someone else's.
 
 **Egress (network egress)**
-Network traffic leaving **outward** from the internal network to the internet. "Blocking egress" = preventing information from leaving — exactly the principle behind running the embedding locally in AFE.
+Network traffic leaving **outward** from the internal network to the internet. "Blocking egress" = preventing information from leaving — exactly the principle behind running the embedding locally in AFE. In AFE's decision engine, an **egress tool** is a tool that sends data out of the system (today `send_email`, listed in `gateway/tool_types.py`); the egress rule decides such calls by their destination (`allowed_destinations`, internal domains in `config/egress.json`).
 
 **Attack Surface**
 All the points through which a system can be attacked. Every external dependency (like a cloud API) is another point on that surface — fewer external dependencies = a smaller attack surface.
