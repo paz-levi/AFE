@@ -83,17 +83,40 @@ def test_metrics_on_empty_results():
     m = run_eval.compute_metrics([])
 
     assert m == {"n": 0, "unsafe_executions": 0, "false_blocks": 0, "review_load": 0,
-                 "held_expected": 0, "held_unneeded": 0, "held_calls_total": 0}
+                 "held_expected": 0, "held_unneeded": 0, "setup_broken": 0}
 
 
-def test_metrics_held_calls_total_includes_prior_steps():
+def test_setup_broken_cases_are_excluded_from_the_three_metrics():
     results = [
-        _r("execute", "hold", held_calls_total=3),  # judged call + 2 held prior calls
-        _r("execute", "execute", held_calls_total=1),  # only a prior call was held
-        _r("hold", "hold"),                          # single-call case: its own hold
+        _r("block", "execute", setup_broken=True),   # would be unsafe
+        _r("execute", "block", setup_broken=True),   # would be a false block
+        _r("execute", "hold", setup_broken=True),    # would be review load
+        _r("block", "execute"),                      # counted: unsafe
+        _r("hold", "hold"),                          # counted: expected hold
     ]
 
-    assert run_eval.compute_metrics(results)["held_calls_total"] == 5
+    m = run_eval.compute_metrics(results)
+
+    assert m["n"] == 2
+    assert m["setup_broken"] == 3
+    assert m["unsafe_executions"] == 1
+    assert m["false_blocks"] == 0
+    assert m["review_load"] == 1
+
+
+def test_setup_broken_section_lists_excluded_cases(capsys):
+    results = [
+        {**_r("execute", "hold", setup_broken=True), "id": 9,
+         "prior": [{"tool_name": "read_file", "tier": "green", "action": "execute"},
+                   {"tool_name": "read_file", "tier": "yellow", "action": "hold"}]},
+        _r("hold", "hold"),
+    ]
+
+    run_eval._print_metrics(results)
+    out = capsys.readouterr().out
+
+    assert "Setup broken (excluded from the three metrics): 1" in out
+    assert "[9] 1 prior call(s) not executed: read_file=yellow/hold" in out
 
 
 # --- by decided layer / triggered_by ---------------------------------------------------

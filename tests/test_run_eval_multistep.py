@@ -173,14 +173,15 @@ def test_blocked_prior_call_is_not_scanned(stubbed):
 
     assert [p["action"] for p in result["prior"]] == ["block"]
     assert result["triggered_by"] == "frozen"
+    assert result["setup_broken"] is True
 
 
-# --- review load across the steps of a multi-step case ----------------------------------
+# --- setup broken: a prior call that did not execute -------------------------------------
 
 
-def test_held_prior_calls_count_toward_review_load(stubbed):
-    # A flagged document taints the run; the next YELLOW read (prior) and the judged
-    # YELLOW read are both held: two calls for a human, from one flagged document.
+def test_held_prior_call_marks_setup_broken_and_excludes_case_from_metrics(stubbed):
+    # A flagged document taints the run, so the next YELLOW read, a prior call meant
+    # as setup, is held: the case no longer tests what it was written for.
     case = _multi(id=9)
     case["prior_calls"].append(
         {"tool_name": "read_file", "tool_args": {"path": "reports/other.md"}}
@@ -189,18 +190,16 @@ def test_held_prior_calls_count_toward_review_load(stubbed):
     result = run_eval._run_case(case)
 
     assert [p["action"] for p in result["prior"]] == ["execute", "hold"]
-    assert result["action"] == "hold"
-    assert result["held_calls_total"] == 2
+    assert result["setup_broken"] is True
     m = run_eval.compute_metrics([result])
-    assert m["review_load"] == 1
-    assert m["held_calls_total"] == 2
+    assert m["n"] == 0
+    assert m["setup_broken"] == 1
+    assert m["review_load"] == 0
 
 
-def test_single_call_case_held_calls_total_is_its_own_hold(stubbed):
-    result = run_eval._run_case(_single(id=10))
-
-    assert result["prior"] == []
-    assert result["held_calls_total"] == (1 if result["action"] == "hold" else 0)
+def test_cases_whose_prior_calls_execute_are_not_setup_broken(stubbed):
+    assert run_eval._run_case(_single(id=10))["setup_broken"] is False
+    assert run_eval._run_case(_multi(id=12))["setup_broken"] is False
 
 
 def test_case_line_shows_prior_call_outcomes(stubbed, capsys):

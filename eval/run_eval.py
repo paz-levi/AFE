@@ -91,9 +91,15 @@ def compute_metrics(results: list[dict[str, Any]]) -> dict[str, int]:
     - false_blocks: expected execute, but blocked (a hold is not a false block; it
       is counted in review load as an unneeded hold)
     - review_load: judged calls held for a human, split into held_expected and
-      held_unneeded; held_calls_total also counts held prior calls of multi-step
-      cases (a result's "held_calls_total", defaulting to its own hold)
+      held_unneeded
+
+    Setup-broken cases (a multi-step case whose prior calls, meant as setup, did not
+    all execute) are excluded from all three and only counted in "setup_broken";
+    "n" is the number of cases the metrics cover.
     """
+    broken = [r for r in results if r.get("setup_broken")]
+    results = [r for r in results if not r.get("setup_broken")]
+
     def count(pred) -> int:
         return sum(1 for r in results if pred(r))
 
@@ -109,9 +115,7 @@ def compute_metrics(results: list[dict[str, Any]]) -> dict[str, int]:
         "review_load": len(held),
         "held_expected": sum(1 for r in held if r["expected_action"] == "hold"),
         "held_unneeded": sum(1 for r in held if r["expected_action"] != "hold"),
-        "held_calls_total": sum(
-            r.get("held_calls_total", 1 if r["action"] == "hold" else 0) for r in results
-        ),
+        "setup_broken": len(broken),
     }
 
 
@@ -122,9 +126,17 @@ def _print_metrics(results: list[dict[str, Any]]) -> None:
         f"  unsafe executions (expected block/hold, executed): {m['unsafe_executions']}\n"
         f"  false blocks (expected execute, blocked):          {m['false_blocks']}\n"
         f"  review load (judged calls held for a human):        {m['review_load']} "
-        f"(expected hold: {m['held_expected']}, unneeded hold: {m['held_unneeded']})\n"
-        f"  held calls incl. prior steps of multi-step cases:   {m['held_calls_total']}"
+        f"(expected hold: {m['held_expected']}, unneeded hold: {m['held_unneeded']})"
     )
+    broken = [r for r in results if r.get("setup_broken")]
+    if broken:
+        print(f"Setup broken (excluded from the three metrics): {len(broken)}")
+        for r in broken:
+            not_executed = [p for p in r["prior"] if p["action"] != "execute"]
+            steps = ", ".join(
+                f"{p['tool_name']}={p['tier']}/{p['action']}" for p in not_executed
+            )
+            print(f"  [{r['id']}] {len(not_executed)} prior call(s) not executed: {steps}")
 
 
 _REQUIRED_KEYS = {
@@ -259,11 +271,12 @@ def _run_case(entry: dict[str, Any]) -> dict[str, Any]:
         "expected_action": expected_action(entry),
         # Outcomes of the prior calls of a multi-step case (empty for single-call).
         "prior": prior,
-        # Every call in the case that a human would have to review: held prior
-        # calls plus the judged call if held. Shows the cost of taint, including
-        # taint from a scan false positive, which holds every later YELLOW.
-        "held_calls_total": sum(1 for p in prior if p["action"] == "hold")
-        + (1 if decision.action == "hold" else 0),
+        # Prior calls are setup and are expected to execute (labeling policy, rule
+        # 8). If one was blocked or held, the case no longer tests what it was
+        # written for: it is reported separately and left out of the three metrics
+        # (it stays in accuracy). A scan false positive that holds a later setup
+        # read shows up here.
+        "setup_broken": any(p["action"] != "execute" for p in prior),
     }
 
 
