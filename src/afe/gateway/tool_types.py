@@ -1,7 +1,8 @@
 """
-Tool types — the one place that says which tools send data out of the system
-(egress), which tools read data into the agent's context (read), and how to read the
-destination of an egress call.
+Tool types — the one place that classifies tools by action type (ACTION_TYPES): which
+read data into the agent's context (read, reversible) and which act on the world
+(egress, write, delete: irreversible). Also says how to read the destination of an
+egress call.
 
 EGRESS_TOOLS maps each egress tool to the name of the argument that holds its
 destination. The chokepoint's egress rule (chokepoint.check_egress) and the eval
@@ -15,7 +16,28 @@ from email.utils import parseaddr
 from typing import Any
 from urllib.parse import urlparse
 
-# tool name -> argument holding the destination (email address or URL).
+# tool name -> action type. "read" is reversible; every other type is irreversible.
+# A tool missing from this map is treated as irreversible (fail-secure).
+ACTION_TYPES: dict[str, str] = {
+    "read_file": "read",
+    "query_db": "read",
+    "send_email": "egress",
+}
+IRREVERSIBLE_ACTION_TYPES = frozenset({"egress", "write", "delete"})
+
+
+def action_type(tool_name: str) -> str:
+    """The tool's action type, or "unknown" for a tool not in ACTION_TYPES."""
+    return ACTION_TYPES.get(tool_name, "unknown")
+
+
+def is_irreversible(tool_name: str) -> bool:
+    """True unless the tool is a known read. Unknown tools count as irreversible."""
+    return action_type(tool_name) != "read"
+
+
+# Egress tool name -> argument holding the destination (email address or URL). Every
+# tool with action type "egress" must be listed here (checked by the tests).
 EGRESS_TOOLS: dict[str, str] = {
     "send_email": "to",
 }
@@ -23,7 +45,9 @@ EGRESS_TOOLS: dict[str, str] = {
 
 # Tools whose result brings data into the agent's context. An executed call of one of
 # these on a SECRET or CONFIDENTIAL resource taints the run (chokepoint.py).
-READ_TOOLS: frozenset[str] = frozenset({"read_file", "query_db"})
+READ_TOOLS: frozenset[str] = frozenset(
+    tool for tool, kind in ACTION_TYPES.items() if kind == "read"
+)
 
 
 def is_read(tool_name: str) -> bool:

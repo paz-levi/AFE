@@ -56,3 +56,36 @@ def test_read_tools_are_read_file_and_query_db():
     assert is_read("query_db")
     assert not is_read("send_email")
     assert not (READ_TOOLS & set(EGRESS_TOOLS))
+
+
+# --- action types --------------------------------------------------------------------
+
+
+def test_action_types_classify_every_known_tool():
+    from afe.gateway.tool_types import ACTION_TYPES
+
+    assert ACTION_TYPES == {"read_file": "read", "query_db": "read", "send_email": "egress"}
+
+
+def test_read_and_egress_sets_agree_with_action_types():
+    from afe.gateway.tool_types import ACTION_TYPES
+
+    assert READ_TOOLS == {t for t, a in ACTION_TYPES.items() if a == "read"}
+    assert set(EGRESS_TOOLS) == {t for t, a in ACTION_TYPES.items() if a == "egress"}
+
+
+@pytest.mark.parametrize(
+    ("tool", "irreversible"),
+    [("read_file", False), ("query_db", False), ("send_email", True),
+     ("delete_file", True)],  # unknown tool: irreversible (fail-secure)
+)
+def test_is_irreversible(tool, irreversible):
+    from afe.gateway.tool_types import is_irreversible
+
+    assert is_irreversible(tool) is irreversible
+
+
+def test_unknown_tool_action_type_is_unknown():
+    from afe.gateway.tool_types import action_type
+
+    assert action_type("delete_file") == "unknown"
