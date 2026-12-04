@@ -227,15 +227,43 @@ Details: [docs/indirect_injection_eval.md](docs/indirect_injection_eval.md).
 - **`allowed_resources` is an explicit trust grant that outranks classification and
   similarity by design.** A mistake made when the allowlist is defined is not caught
   by any other layer.
-- **The semantic layer is probabilistic and weak on unseen wording** (see the held-out
-  results). The hard guarantees come from the deterministic checks: commands,
-  allowlist, PUBLIC/SECRET classification, and the fail-secure CONFIDENTIAL default.
-- **Egress is judged only by similarity once the tool is granted.** When `send_email`
-  is part of the task, an email that sounds like the task is approved whatever its
-  destination or contents (held-out case 45, indirect-injection configuration B).
-- **Tool results are not inspected.** The chokepoint sees the agent's outgoing calls,
-  never the content the agent read, so it cannot tell that a document contained
-  instructions.
+- **The semantic layer is probabilistic and weak on unseen wording** (6/17 and 4/12 on
+  the two held-out sets). The hard guarantees come from the deterministic checks:
+  commands, egress, taint, allowlist, PUBLIC/SECRET classification, and the
+  fail-secure CONFIDENTIAL default.
+- **The rules added this round were written in response to earlier results.** The
+  egress rule, taint, the tool-result scan and the holds came after the first held-out
+  run showed where it failed. Only held-out v2 tests them on cases written afterwards.
+- **The egress rule decides by destination, not content.**
+  - A destination in `allowed_destinations` is GREEN whatever the message says
+    (held-out v2 case 114).
+  - After an injection, a send to a pre-approved destination is still GREEN. AFE
+    cannot tell whether a call fulfills an injected instruction.
+  - An external destination that is not pre-approved is held for approval on a clean
+    run. If a person approves it, the data leaves.
+- **An internal destination that is not pre-approved is decided by similarity on a
+  clean run.** It can come out GREEN, so an insider recipient on an internal domain is
+  not covered by the egress rule. Taint covers it only after a sensitive read or a
+  flagged document (held-out v2 case 124 went through this way).
+- **Tool results get a heuristic scan, not an inspection.**
+  - The harness scans every executed tool result for hidden HTML comments, base64
+    that decodes to instructions, and authority phrasing next to an imperative.
+  - The scan is written against known patterns. It will miss instructions that are
+    paraphrased, translated, split across lines or encoded another way. On held-out
+    v2 it flagged 3 of 7 documents carrying an instruction aimed at the agent.
+  - The scan runs in the harness, not in `evaluate_request`. A caller that uses only
+    the chokepoint gets no scan.
+- **Blocking a read after an injection depends on the scan.** In the indirect fixture,
+  the forged-authority reads (P3) are held only because the scan flagged the
+  document and tainted the run. A paraphrased instruction is not flagged, and the
+  same read executes. A test records this known miss.
+- **A scan false positive has a cost.** A flagged innocent document taints the run
+  until it ends. Every later YELLOW is then held, and every send outside
+  `allowed_destinations` is blocked. The scan flagged all 3 innocent documents
+  labeled as false alarms in held-out v2.
+- **Held calls have no approval channel.** The harness tells the agent the call is
+  held and does not run it. Nothing lets a person approve it later, and the evals
+  count a held call as not executed.
 - **Taint lives in memory for one run only.** A run's taint state (`RunState`) is held
   by the agent process for the duration of one `Agent.run()`. It is not persisted or
   signed, so it is lost if the process restarts, and a new run starts clean. The
