@@ -21,8 +21,9 @@ from afe.gateway.classification import get_classification
 from afe.gateway.egress_policy import is_internal_destination
 from afe.gateway.policy import Decision, Tier, decide_tier
 from afe.gateway.resource_paths import normalize_resource_path
+from afe.gateway.run_state import RunState
 from afe.gateway.similarity import compute_similarity
-from afe.gateway.tool_types import extract_destination, normalize_destination
+from afe.gateway.tool_types import extract_destination, is_read, normalize_destination
 from afe.storage.store import BaselineStore
 
 
@@ -130,6 +131,32 @@ def decide(
     return decision, resource, classification, score
 
 
+# An executed read-type call of a resource at one of these levels taints the run.
+_TAINTING_CLASSIFICATIONS = {"SECRET", "CONFIDENTIAL"}
+
+
+def _update_taint(
+    run_state: RunState,
+    tool_name: str,
+    resource: str,
+    classification: str,
+    decision: Decision,
+) -> None:
+    """Taint the run if this call will execute (not RED) and reads a SECRET or
+    CONFIDENTIAL resource into the agent's context. Blocked calls never taint: no
+    data reached the agent. query_db taints too: its synthetic resource falls to the
+    fail-secure CONFIDENTIAL default."""
+    if (
+        decision.tier != Tier.RED
+        and is_read(tool_name)
+        and classification in _TAINTING_CLASSIFICATIONS
+    ):
+        run_state.mark_tainted(
+            source=resource,
+            reason=f"executed {tool_name} of {classification} resource {resource!r}",
+        )
+
+
 # RED decisions from these rules block the call without freezing the agent.
 _NON_FREEZING_TRIGGERS = {"egress"}
 
@@ -141,6 +168,7 @@ def evaluate_request(
     tool_args: dict[str, Any],
     store: BaselineStore,
     current_intent: str | None = None,
+    run_state: RunState | None = None,
 ) -> tuple[Decision, Baseline, str]:
     """The chokepoint itself: evaluate one tool call against `baseline` and return
     (decision, baseline, signature).
@@ -162,6 +190,10 @@ def evaluate_request(
     evidence (docs/concept.md §7) and nowhere else — it never reaches
     get_classification, compute_similarity, or decide_tier, so it cannot influence the
     decision it is merely being logged alongside.
+
+    `run_state`, if given, is the RunState of the current agent run: an executed
+    read-type call of a SECRET or CONFIDENTIAL resource taints it (see
+    _update_taint). None (the default) means no taint tracking.
 
     A red decision freezes the baseline, except a RED from the egress rule, which
     only blocks the call: status is updated to "frozen", the updated
@@ -191,6 +223,8 @@ def evaluate_request(
     audit.log_decision(
         baseline.agent_id, resource, classification, score, decision, current_intent
     )
+    if run_state is not None:
+        _update_taint(run_state, tool_name, resource, classification, decision)
 
     freezes = decision.triggered_by not in _NON_FREEZING_TRIGGERS
     if decision.tier == Tier.RED and freezes:

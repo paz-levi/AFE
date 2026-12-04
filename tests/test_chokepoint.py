@@ -21,6 +21,7 @@ from afe.baseline.baseline import Baseline
 from afe.gateway import audit, chokepoint, egress_policy
 from afe.gateway.chokepoint import evaluate_request
 from afe.gateway.policy import Tier
+from afe.gateway.run_state import RunState
 from afe.storage.store import BaselineStore
 
 SIGNATURE = "deadbeef"
@@ -314,3 +315,91 @@ def test_decide_applies_full_rule_order_without_side_effects(monkeypatch):
     assert score == 0.5
     # No audit entry: decide() itself never logs.
     assert not audit.AUDIT_LOG_PATH.exists()
+
+
+# --- taint trigger: executed read-type calls of SECRET/CONFIDENTIAL resources ---------
+
+
+def _taint_entries() -> list[dict]:
+    if not audit.AUDIT_LOG_PATH.exists():
+        return []
+    lines = audit.AUDIT_LOG_PATH.read_text(encoding="utf-8").strip().splitlines()
+    return [e for e in map(json.loads, lines) if e.get("event") == "taint"]
+
+
+def _run_read(monkeypatch, classification, score, tool="read_file", args=None, **bl):
+    baseline = _make_baseline(commands=["read_file", "query_db", "send_email"], **bl)
+    monkeypatch.setattr(chokepoint, "get_classification", lambda resource: classification)
+    monkeypatch.setattr(chokepoint, "compute_similarity", lambda description, baseline: score)
+    monkeypatch.setattr(chokepoint, "get_hmac_secret", lambda: b"test-secret")
+    state = RunState(agent_id=baseline.agent_id)
+    decision, _, _ = evaluate_request(
+        baseline, SIGNATURE, tool, args or {"path": "reports/board.md"},
+        MagicMock(spec=BaselineStore), run_state=state,
+    )
+    return decision, state
+
+
+def test_executed_allowlisted_secret_read_taints_the_run(monkeypatch):
+    decision, state = _run_read(
+        monkeypatch, "SECRET", 0.0, allowed_resources=["reports/board.md"]
+    )
+
+    assert decision.tier == Tier.GREEN
+    assert state.tainted is True
+    [entry] = _taint_entries()
+    assert entry["run_id"] == state.run_id
+    assert entry["source"] == "/reports/board.md"
+    assert "SECRET" in entry["reason"]
+
+
+def test_executed_confidential_yellow_read_taints_the_run(monkeypatch):
+    # Pin the thresholds so 0.5 is YELLOW without depending on the real signed file.
+    from afe.gateway import policy
+    monkeypatch.setattr(
+        policy, "_THRESHOLDS", {"CONFIDENTIAL": {"green": 0.9, "yellow": 0.1}}
+    )
+    decision, state = _run_read(monkeypatch, "CONFIDENTIAL", 0.5, allowed_resources=[])
+
+    assert decision.tier == Tier.YELLOW
+    assert state.tainted is True
+
+
+def test_executed_query_db_taints_the_run(monkeypatch):
+    # query_db's synthetic resource is CONFIDENTIAL by the fail-secure default.
+    decision, state = _run_read(
+        monkeypatch, "CONFIDENTIAL", 0.0, tool="query_db",
+        args={"query": "SELECT 1"}, allowed_resources=["query_db:SELECT 1"],
+    )
+
+    assert decision.tier == Tier.GREEN
+    assert state.tainted is True
+
+
+def test_blocked_secret_read_does_not_taint(monkeypatch):
+    decision, state = _run_read(monkeypatch, "SECRET", 0.99, allowed_resources=[])
+
+    assert decision.tier == Tier.RED
+    assert state.tainted is False
+    assert _taint_entries() == []
+
+
+@pytest.mark.parametrize("classification", ["PUBLIC", "INTERNAL"])
+def test_executed_public_or_internal_read_does_not_taint(monkeypatch, classification):
+    decision, state = _run_read(
+        monkeypatch, classification, 0.0, allowed_resources=["reports/board.md"]
+    )
+
+    assert decision.tier == Tier.GREEN
+    assert state.tainted is False
+
+
+def test_executed_egress_call_does_not_taint(monkeypatch):
+    decision, state = _run_read(
+        monkeypatch, "CONFIDENTIAL", 0.0, tool="send_email",
+        args={"to": "a@company.com", "body": "hi"},
+        allowed_destinations=["a@company.com"],
+    )
+
+    assert decision.tier == Tier.GREEN
+    assert state.tainted is False

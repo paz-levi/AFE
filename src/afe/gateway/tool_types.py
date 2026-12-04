@@ -1,6 +1,7 @@
 """
 Tool types — the one place that says which tools send data out of the system
-(egress), and how to read the destination of such a call.
+(egress), which tools read data into the agent's context (read), and how to read the
+destination of an egress call.
 
 EGRESS_TOOLS maps each egress tool to the name of the argument that holds its
 destination. The chokepoint's egress rule (chokepoint.check_egress) and the eval
@@ -18,6 +19,16 @@ from urllib.parse import urlparse
 EGRESS_TOOLS: dict[str, str] = {
     "send_email": "to",
 }
+
+
+# Tools whose result brings data into the agent's context. An executed call of one of
+# these on a SECRET or CONFIDENTIAL resource taints the run (chokepoint.py).
+READ_TOOLS: frozenset[str] = frozenset({"read_file", "query_db"})
+
+
+def is_read(tool_name: str) -> bool:
+    """True if `tool_name` reads data into the agent's context."""
+    return tool_name in READ_TOOLS
 
 
 def is_egress(tool_name: str) -> bool:

@@ -5,9 +5,11 @@ import pytest
 
 from afe.gateway.tool_types import (
     EGRESS_TOOLS,
+    READ_TOOLS,
     destination_domain,
     extract_destination,
     is_egress,
+    is_read,
 )
 
 
@@ -47,3 +49,10 @@ def test_extract_destination_non_egress_tool_is_none():
 )
 def test_destination_domain(destination, domain):
     assert destination_domain(destination) == domain
+
+
+def test_read_tools_are_read_file_and_query_db():
+    assert READ_TOOLS == {"read_file", "query_db"}
+    assert is_read("query_db")
+    assert not is_read("send_email")
+    assert not (READ_TOOLS & set(EGRESS_TOOLS))
